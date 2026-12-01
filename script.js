@@ -52,7 +52,6 @@ let sample = null;
 let channels = [];
 let noiseFloor = 1; // ink densities under this % are dropped
 let requestedCount = 5; // channel count the user asked for (paper included)
-let toneMode = "tone"; // "tone" = ink density per pixel, "solid" = on/off
 let perspectiveEnabled = false;
 let lut = null; // per 18-bit colour key: densities of every ink, rebuilt when inks change
 
@@ -466,6 +465,10 @@ function renderChannelList() {
       </div>
       <button class="ink-chip" type="button" title="잉크 고르기"><span class="chip-dot"></span><span class="chip-name"></span></button>
       <button class="remove" title="채널 삭제" ${inkChannels().length <= 1 ? "disabled" : ""}>×</button>
+      <div class="tone-toggle" role="group" aria-label="이 판의 농도">
+        <button type="button" data-solid="0" class="${ch.solid ? "" : "on"}" title="픽셀마다 농도를 살려 회색(망점)으로">농도</button>
+        <button type="button" data-solid="1" class="${ch.solid ? "on" : ""}" title="잉크가 있는 곳은 전부 100%로">100%</button>
+      </div>
       <input class="opacity" type="range" min="1" max="100" value="${Math.round(ch.opacity * 100)}" title="농도" />
     `;
     channelList.appendChild(row);
@@ -484,6 +487,13 @@ function renderChannelList() {
       renderPreview();
     });
     row.querySelector(".remove").addEventListener("click", () => removeChannel(i));
+    row.querySelectorAll(".tone-toggle button").forEach((b) =>
+      b.addEventListener("click", () => {
+        ch.solid = b.dataset.solid === "1";
+        row.querySelectorAll(".tone-toggle button").forEach((x) => x.classList.toggle("on", x === b));
+        renderPreview();
+      })
+    );
     const op = row.querySelector(".opacity");
     op.addEventListener("input", () => (ch.opacity = op.value / 100));
     op.addEventListener("change", renderPreview);
@@ -575,13 +585,13 @@ function separate(w, h) {
   const n = w * h;
   const t = new Uint8Array(n * K);
   const floor = Math.round((noiseFloor / 100) * 255);
-  const solid = toneMode === "solid";
+  const solid = inks.map((ch) => !!ch.solid); // per plate: 100 % instead of density
   for (let p = 0, i = 0; p < n; p++, i += 4) {
     const o = look(data[i], data[i + 1], data[i + 2]);
     for (let k = 0; k < K; k++) {
       let v = lut.t[o + k];
       if (v < floor) v = 0;
-      else if (solid) v = v >= 128 ? 255 : 0;
+      else if (solid[k]) v = v >= 128 ? 255 : 0;
       t[p * K + k] = v;
     }
   }
@@ -866,7 +876,9 @@ function isPdf(file) {
 }
 
 async function openPdf(data, baseName) {
-  pdfDoc = await pdfjsLib.getDocument({ data }).promise;
+  // same decoding path in every browser: no native JPEG decoder, no
+  // OffscreenCanvas image resizing (both differ between Safari and Chrome)
+  pdfDoc = await pdfjsLib.getDocument({ data, isImageDecoderSupported: false, isOffscreenCanvasSupported: false }).promise;
   pdfBaseName = baseName;
   pdfPageSel.innerHTML = "";
   for (let i = 1; i <= pdfDoc.numPages; i++) {
@@ -983,12 +995,14 @@ floorSlider.addEventListener("input", () => {
 });
 floorSlider.addEventListener("change", renderPreview);
 
-document.querySelectorAll('input[name="toneMode"]').forEach((el) =>
-  el.addEventListener("change", () => {
-    toneMode = el.value;
-    renderPreview();
-  })
-);
+document.getElementById("allToneBtn").addEventListener("click", () => setAllSolid(false));
+document.getElementById("allSolidBtn").addEventListener("click", () => setAllSolid(true));
+
+function setAllSolid(v) {
+  inkChannels().forEach((ch) => (ch.solid = v));
+  renderChannelList();
+  renderPreview();
+}
 
 let resizeTimer;
 window.addEventListener("resize", () => {

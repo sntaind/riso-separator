@@ -970,3 +970,50 @@ input[type="range"]:focus::-ms-fill-upper {
     height: 44px;
   }
 }
+
+/* per-plate density toggle */
+.channel-row {
+  grid-template-areas:
+    "vis meta ink remove"
+    "tone tone tone tone"
+    "op op op op";
+}
+
+.tone-toggle {
+  grid-area: tone;
+  display: inline-flex;
+  justify-self: start;
+  border: 1px solid #ddd;
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.tone-toggle button {
+  border: 0;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 12px;
+  cursor: pointer;
+  color: #666;
+}
+
+.tone-toggle button.on {
+  background: black;
+  color: white;
+}
+
+.tone-all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.tone-all h4 {
+  margin: 0;
+}
+
+.tone-all .button {
+  margin: 0;
+}
