@@ -591,3 +591,158 @@ input[type="range"]:focus::-ms-fill-upper {
     margin-right: auto;
   }
 }
+
+/* ---------- colour-group channels ---------- */
+
+#layer0 {
+  position: relative;
+}
+
+.image.stack {
+  position: absolute;
+  inset: 0;
+  transform: translateZ(40px);
+}
+
+.image.stack.off > img {
+  visibility: hidden;
+}
+
+.digimg {
+  cursor: crosshair;
+}
+
+.hint {
+  font-size: 12px;
+  color: #555;
+  margin-bottom: 12px;
+  line-height: 1.4;
+}
+
+.analyze-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.analyze-row h4 {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.analyze-row input[type="number"] {
+  width: 52px;
+  font: inherit;
+  padding: 3px 6px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+}
+
+.analyze-row .button {
+  margin: 0;
+  flex: 1;
+}
+
+.channel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.channel-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 0.8fr) minmax(0, 1.2fr) auto;
+  grid-template-areas:
+    "vis meta ink remove"
+    "op op op op";
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 8px 0;
+  border: 1px solid #e6e6e6;
+  border-radius: 8px;
+}
+
+.channel-row .vis {
+  grid-area: vis;
+  cursor: pointer;
+  display: flex;
+}
+
+.channel-row .vis input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.channel-row .swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  display: inline-block;
+  position: relative;
+}
+
+.channel-row .vis input:not(:checked) + .swatch {
+  opacity: 0.25;
+}
+
+.channel-row .vis input:not(:checked) + .swatch::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  bottom: -2px;
+  border-left: 2px solid black;
+  transform: rotate(45deg);
+}
+
+.channel-meta {
+  grid-area: meta;
+  line-height: 1.15;
+}
+
+.channel-meta p {
+  display: block;
+  font-size: 13px;
+}
+
+.channel-cov {
+  color: #888;
+  font-size: 11px !important;
+}
+
+.channel-row .nice-select {
+  grid-area: ink;
+}
+
+.channel-row .remove {
+  grid-area: remove;
+  border: 0;
+  background: none;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  color: #888;
+  padding: 0 2px;
+}
+
+.channel-row .remove:hover {
+  color: black;
+}
+
+.channel-row .remove:disabled {
+  visibility: hidden;
+}
+
+.channel-row .opacity {
+  grid-area: op;
+  margin-bottom: 4px;
+}
+
+.button.add {
+  margin-bottom: 16px;
+}

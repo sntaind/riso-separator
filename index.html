@@ -2,13 +2,10 @@
 <html lang="en" dir="ltr">
   <head>
     <meta charset="utf-8" />
-    <title>RGB Separation Tool</title>
+    <title>Riso Color Separator</title>
 
-    <script type="text/javascript" src="lib/p5.min.js"></script>
-    <script type="text/javascript" src="lib/p5.dom.min.js"></script>
     <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
     <script type="text/javascript" src="script.js" defer></script>
-    <script type="text/javascript" src="layers.js" defer></script>
     <link href="lib/nice-select2.css" rel="stylesheet" />
     <script src="lib/nice-select2.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -40,134 +37,25 @@
           />
         </div>
 
-        <h3>Choose ink colors</h3>
-        <div class="colors">
-          <div onclick="hideOpacity(this)" class="parent">
-            <div class="drop"></div>
-            <p><span style="color: red">Red</span> channel:</p>
-          </div>
-          <select
-            name="colors"
-            id="red"
-            class="special-select red"
-            onchange="changeRed()"
-          >
-            <option value="0">Yellow</option>
-            <option value="1">Fluo Pink</option>
-            <option value="2">Green</option>
-            <option value="3" selected="selected">Blue</option>
-            <option value="4">Bright Red</option>
-            <option value="5">Black</option>
-            <option value="6">Fluo Orange</option>
-            <option value="7">Fluo Green</option>
-            <option value="8">Light Grey</option>
-            <option value="9">Md. Blue</option>
-            <option value="10">Teal</option>
-            <option value="11">Aqua</option>
-            <option value="12">Purple</option>
-            <option value="13">Met. Gold</option>
-            <option value="14">None</option>
-          </select>
-          <h4 class="meta hidden">Opacity:</h4>
-          <input
-            class="meta hidden"
-            type="range"
-            min="1"
-            max="100"
-            value="100"
-            id="redSlider"
-          />
-          <div onclick="hideOpacity(this)" class="parent">
-            <div class="drop"></div>
-            <p><span style="color: green">Green</span> channel:</p>
-          </div>
-          <select
-            name="colors"
-            id="green"
-            class="special-select green"
-            onchange="changeGreen()"
-          >
-            <option value="0">Yellow</option>
-            <option value="1" selected="selected">Fluo Pink</option>
-            <option value="2">Green</option>
-            <option value="3">Blue</option>
-            <option value="4">Bright Red</option>
-            <option value="5">Black</option>
-            <option value="6">Fluo Orange</option>
-            <option value="7">Fluo Green</option>
-            <option value="8">Light Grey</option>
-            <option value="9">Md. Blue</option>
-            <option value="10">Teal</option>
-            <option value="11">Aqua</option>
-            <option value="12">Purple</option>
-            <option value="13">Met. Gold</option>
-            <option value="14">None</option>
-          </select>
-          <h4 class="meta hidden">Opacity:</h4>
-
-          <input
-            class="meta hidden"
-            type="range"
-            min="1"
-            max="100"
-            value="100"
-            id="greenSlider"
-          />
-          <div onclick="hideOpacity(this)" class="parent">
-            <div class="drop"></div>
-            <p><span style="color: blue">Blue</span> channel:</p>
-          </div>
-          <select
-            name="colors"
-            id="blue"
-            class="special-select blue"
-            onchange="changeBlue()"
-          >
-            <option value="0" selected="selected">Yellow</option>
-            <option value="1">Fluo Pink</option>
-            <option value="2">Green</option>
-            <option value="3">Blue</option>
-            <option value="4">Bright Red</option>
-            <option value="5">Black</option>
-            <option value="6">Fluo Orange</option>
-            <option value="7">Fluo Green</option>
-            <option value="8">Light Grey</option>
-            <option value="9">Md. Blue</option>
-            <option value="10">Teal</option>
-            <option value="11">Aqua</option>
-            <option value="12">Purple</option>
-            <option value="13">Met. Gold</option>
-            <option value="14">None</option>
-          </select>
-          <h4 class="meta hidden">Opacity:</h4>
-
-          <input
-            class="meta hidden"
-            type="range"
-            min="1"
-            max="100"
-            value="100"
-            id="blueSlider"
-          />
+        <h3>색 묶음 채널</h3>
+        <p class="hint">
+          화면에서 같은 색으로 보이는 부분을 한 덩어리씩 묶어 채널로 만듭니다.
+          왼쪽 원본 이미지를 클릭하면 그 색으로 채널을 하나 더 만듭니다.
+        </p>
+        <div class="analyze-row">
+          <h4>채널 수</h4>
+          <input type="number" id="channelCount" min="1" max="16" value="4" />
+          <button class="button ui" type="button" id="analyzeBtn" disabled>
+            <h4>자동으로 다시 묶기</h4>
+          </button>
         </div>
-        <h3>Choose layer treatment</h3>
+        <div id="channelList" class="channel-list"></div>
+        <button class="button add" type="button" id="addChannelBtn" disabled>
+          <h3>+ 채널 추가</h3>
+        </button>
 
-        <select
-          name="colors"
-          id="treatment"
-          class="select-target"
-          onchange="treatment()"
-        >
-          <option value="2" selected="selected">None</option>
-          <option value="3">Crazy Curves™</option>
-          <option value="1">Crazy Curves™ Inverse</option>
-          <option value="4">S-Curve (Contrast)</option>
-          <option value="0">Invert</option>
-          <option value="5">Threshold</option>
-        </select>
-        <br />
-        <h4>Amount:</h4>
-        <input type="range" min="1" max="100" value="50" id="slider" disabled />
+        <h4>잡티 정리: <span id="cleanupValue">1</span>px</h4>
+        <input type="range" min="0" max="6" value="1" id="cleanup" />
 
         <h3>Process image</h3>
 
@@ -272,55 +160,12 @@
 
       <div id="mainWrapper">
         <div class="card" id="card">
-          <div class="image first" id="layer0">
-            <div class="image second blending" id="layer1">
-              <div class="image third blending" id="layer2">
-                <div class="image fourth blending" id="layer3"></div>
-              </div>
-            </div>
-          </div>
+          <div class="image first" id="layer0"></div>
         </div>
       </div>
     </div>
 
     <div class="layers">
-      <p class="show-info">Show/hide:</p>
-      <label class="container">
-        R
-        <input
-          type="checkbox"
-          name="red"
-          id="redLayer"
-          onclick="hideRed()"
-          value=""
-          checked
-        />
-        <span class="checkmark"></span>
-      </label>
-      <label class="container">
-        G
-        <input
-          type="checkbox"
-          name="green"
-          id="greenLayer"
-          onclick="hideGreen()"
-          value=""
-          checked
-        />
-        <span class="checkmark"></span>
-      </label>
-      <label class="container">
-        B
-        <input
-          type="checkbox"
-          name="value"
-          id="blueLayer"
-          onclick="hideBlue()"
-          value=""
-          checked
-        />
-        <span class="checkmark"></span>
-      </label>
       <button
         class="button ui"
         onclick="enablePerspective()"
