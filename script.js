@@ -353,22 +353,79 @@ function unmixHistogram(inks) {
   return { S, basis, K };
 }
 
+// Next ink to add: the colour region that carries the most unexplained error *mass*
+// (pixel area × ΔE), not the single most extreme colour. Overprints are always darker
+// than the inks that make them, so "most extreme colour" picks an overprint (e.g. brown
+// key over green) as an ink and the real flat key colour — often 10 %+ of the page —
+// never gets a turn. Mass is pooled on a coarse Lab grid so a flat ink's antialiased
+// edges and grain count toward the same peak.
+const SEED_CELL = 5; // ΔE per Lab grid cell
+const SEED_MIN_DE = 4;
 function worstExplained(inks) {
   const { S, basis, K } = unmixHistogram(inks);
-  const minW = Math.max(1, sample.total * 0.0005);
-  let best = -1,
-    bestScore = 0,
-    bestErr = 0;
-  for (let j = 0; j < sample.n; j++) {
-    const err = unmixError(histLin(j), basis, S.subarray(j * K, j * K + K));
-    const score = Math.sqrt(err) * Math.min(1, sample.weight[j] / minW);
-    if (score > bestScore) {
-      bestScore = score;
-      best = j;
-      bestErr = err;
+  const n = sample.n;
+  const de = new Float32Array(n);
+  const cell = new Int32Array(n);
+  const mass = new Map();
+  const cellKey = (L, a, b) => (L + 64) * 1048576 + (a + 256) * 1024 + (b + 256);
+  for (let j = 0; j < n; j++) {
+    const lin = histLin(j);
+    const e = Math.sqrt(unmixError(lin, basis, S.subarray(j * K, j * K + K)));
+    de[j] = e;
+    if (e < SEED_MIN_DE) {
+      cell[j] = -1;
+      continue;
+    }
+    const lab = linToLab(lin[0], lin[1], lin[2]);
+    const key = cellKey(
+      Math.floor(lab[0] / SEED_CELL),
+      Math.floor(lab[1] / SEED_CELL),
+      Math.floor(lab[2] / SEED_CELL)
+    );
+    cell[j] = key;
+    mass.set(key, (mass.get(key) || 0) + sample.weight[j] * e);
+  }
+  if (!mass.size) return null;
+
+  // Score each occupied cell with its 3×3×3 neighbourhood.
+  let bestKey = -1,
+    bestScore = 0;
+  for (const key of mass.keys()) {
+    let sum = 0;
+    for (let dL = -1; dL <= 1; dL++)
+      for (let da = -1; da <= 1; da++)
+        for (let db = -1; db <= 1; db++) {
+          sum += mass.get(key + dL * 1048576 + da * 1024 + db) || 0;
+        }
+    if (sum > bestScore) {
+      bestScore = sum;
+      bestKey = key;
     }
   }
-  return best < 0 ? null : { lin: histLin(best), de: Math.sqrt(bestErr) };
+  // Ignore specks: the region must cover at least 0.05 % of the image at full error.
+  if (bestScore < sample.total * 0.0005 * 6) return null;
+
+  // Seed = the most populated colour in that neighbourhood (the flat ink itself,
+  // not the average with its edges).
+  const near = new Set();
+  for (let dL = -1; dL <= 1; dL++)
+    for (let da = -1; da <= 1; da++)
+      for (let db = -1; db <= 1; db++) near.add(bestKey + dL * 1048576 + da * 1024 + db);
+  let best = -1,
+    bestW = 0,
+    sumW = 0,
+    sumDe = 0;
+  for (let j = 0; j < n; j++) {
+    if (cell[j] < 0 || !near.has(cell[j])) continue;
+    const wt = sample.weight[j];
+    sumW += wt;
+    sumDe += wt * de[j];
+    if (wt > bestW) {
+      bestW = wt;
+      best = j;
+    }
+  }
+  return best < 0 ? null : { lin: histLin(best), de: sumDe / sumW };
 }
 
 function refineInks(inks, iterations) {
@@ -384,6 +441,8 @@ function refineInks(inks, iterations) {
         else others = Math.max(others, row[k]);
       }
       if (top < 0 || others > 0.12) continue;
+      // A darker overprint clips to s = 1 on one ink; it is not that ink's colour.
+      if (unmixError(histLin(j), basis, row) > 36) continue;
       const a = acc[top],
         wt = sample.weight[j];
       a[0] += sample.lin[j * 3] * wt;
