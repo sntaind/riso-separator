@@ -3,80 +3,33 @@
 // other on white paper (multiply). The app finds those inks and, for every
 // pixel, how much of each ink is there. Each ink becomes one plate.
 
-// RISO ink colours (screen approximations of the published swatches)
+// RISO inks: the 24 colours of the popurri.kr "24 Risograph Colors" chart,
+// sampled from the solid end of each printed swatch bar in a scan of it
 const INKS = [
-  ["Black", 0, 0, 0],
-  ["Burgundy", 145, 78, 114],
-  ["Blue", 0, 120, 191],
-  ["Green", 0, 169, 92],
-  ["Medium Blue", 50, 85, 164],
-  ["Bright Red", 241, 80, 96],
-  ["Risofederal Blue", 61, 85, 136],
-  ["Purple", 118, 91, 167],
-  ["Teal", 0, 131, 138],
-  ["Flat Gold", 187, 139, 65],
-  ["Hunter Green", 64, 112, 96],
-  ["Red", 255, 102, 94],
-  ["Brown", 146, 95, 82],
-  ["Yellow", 255, 232, 0],
-  ["Marine Red", 210, 81, 94],
-  ["Orange", 255, 108, 47],
-  ["Fluorescent Pink", 255, 72, 176],
-  ["Light Gray", 136, 137, 138],
-  ["Metallic Gold", 172, 147, 110],
-  ["Crimson", 228, 93, 80],
-  ["Fluorescent Orange", 255, 116, 119],
-  ["Cornflower", 98, 168, 229],
-  ["Sky Blue", 73, 130, 207],
-  ["Sea Blue", 0, 116, 162],
-  ["Lake", 35, 91, 168],
-  ["Indigo", 72, 77, 122],
-  ["Midnight", 67, 80, 96],
-  ["Mist", 213, 228, 192],
-  ["Granite", 165, 170, 168],
-  ["Charcoal", 112, 116, 124],
-  ["Smoky Teal", 95, 130, 137],
-  ["Steel", 55, 94, 119],
-  ["Slate", 94, 105, 94],
-  ["Turquoise", 0, 170, 147],
-  ["Emerald", 25, 151, 93],
-  ["Grass", 57, 126, 88],
-  ["Forest", 81, 110, 90],
-  ["Spruce", 74, 99, 93],
-  ["Moss", 104, 114, 77],
-  ["Sea Foam", 98, 194, 177],
-  ["Kelly Green", 103, 179, 70],
-  ["Light Teal", 0, 157, 165],
-  ["Ivy", 22, 155, 98],
-  ["Pine", 35, 126, 116],
-  ["Lagoon", 47, 97, 101],
-  ["Violet", 157, 122, 210],
-  ["Orchid", 170, 96, 191],
-  ["Plum", 132, 89, 145],
-  ["Raisin", 119, 93, 122],
-  ["Grape", 108, 93, 128],
-  ["Scarlet", 246, 80, 88],
-  ["Tomato", 210, 81, 94],
-  ["Cranberry", 209, 81, 122],
-  ["Maroon", 158, 76, 110],
-  ["Brick", 167, 81, 84],
-  ["Bright Olive Green", 180, 159, 41],
-  ["Light Lime", 227, 237, 85],
-  ["Fluorescent Green", 68, 214, 44],
-  ["Mint", 130, 216, 213],
-  ["Aqua", 94, 200, 229],
-  ["Melon", 255, 174, 59],
-  ["Sunflower", 255, 181, 17],
-  ["Apricot", 246, 160, 77],
-  ["Paprika", 238, 127, 75],
-  ["Pumpkin", 255, 111, 76],
-  ["Bright Gold", 186, 128, 50],
-  ["Copper", 189, 140, 102],
-  ["Mahogany", 142, 89, 90],
-  ["Bisque", 242, 205, 207],
-  ["Bubble Gum", 249, 132, 202],
-  ["Fluorescent Yellow", 255, 233, 22],
-  ["Fluorescent Red", 255, 76, 101],
+  ["Light Lime", 235, 254, 64],
+  ["Yellow", 254, 255, 11],
+  ["Sunflower", 252, 182, 32],
+  ["Bisque", 252, 214, 183],
+  ["Bubble Gum", 249, 131, 198],
+  ["Fluo Pink", 250, 50, 207],
+  ["Fluo Orange", 249, 94, 94],
+  ["Bright Red", 251, 18, 38],
+  ["Orange", 251, 92, 9],
+  ["Metallic Gold", 155, 135, 106],
+  ["Brown", 51, 20, 10],
+  ["Violet", 90, 66, 212],
+  ["Federal Blue", 13, 5, 93],
+  ["Green", 26, 119, 67],
+  ["Kelly Green", 58, 159, 60],
+  ["Fluo Green", 130, 251, 143],
+  ["Mint", 56, 195, 223],
+  ["Sea Foam", 75, 188, 165],
+  ["Teal", 13, 30, 108],
+  ["Cornflower", 64, 129, 248],
+  ["Aqua Blue", 55, 168, 250],
+  ["Blue", 19, 51, 227],
+  ["Light Grey", 125, 137, 152],
+  ["Black", 18, 8, 15],
 ].map(([name, r, g, b]) => ({ name, rgb: [r, g, b] }));
 
 const INK_ORIGINAL = -1; // print with the detected colour itself
@@ -466,13 +419,30 @@ function afterChannelsChanged(userEdit = true) {
 
 /* ---------- channel list UI ---------- */
 
-function inkOptionsHtml(selected) {
-  let html = `<option value="${INK_ORIGINAL}"${selected === INK_ORIGINAL ? " selected" : ""}>감지된 색 그대로</option>`;
-  INKS.forEach((ink, i) => {
-    html += `<option value="${i}"${selected === i ? " selected" : ""}>${ink.name}</option>`;
+function inkLabel(ch) {
+  if (ch.ink === INK_ORIGINAL) return "감지된 색 그대로";
+  if (ch.ink === INK_NONE) return "인쇄 안 함";
+  return INKS[ch.ink].name;
+}
+
+function nearestInk(ch) {
+  let best = 0,
+    bestD = Infinity;
+  INK_LABS.forEach((l, i) => {
+    const d = dist2(l, ch.lab);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
   });
-  html += `<option value="${INK_NONE}"${selected === INK_NONE ? " selected" : ""}>None (인쇄 안 함)</option>`;
-  return html;
+  return best;
+}
+
+function paintChip(chip, ch) {
+  const rgb = inkRgb(ch);
+  chip.querySelector(".chip-dot").style.background = rgb ? rgbCss(rgb) : "transparent";
+  chip.querySelector(".chip-dot").classList.toggle("none", !rgb);
+  chip.querySelector(".chip-name").textContent = inkLabel(ch);
 }
 
 function renderChannelList() {
@@ -488,24 +458,27 @@ function renderChannelList() {
       : `
       <label class="vis" title="미리보기에서 보이기/숨기기">
         <input type="checkbox" ${ch.visible ? "checked" : ""} />
-        <span class="swatch" style="background:${rgbCss(ch.rgb)}"></span>
+        <span class="swatch" style="background:${rgbCss(ch.rgb)}" title="감지된 색"></span>
       </label>
       <div class="channel-meta">
         <p class="channel-name">${label}</p>
         <p class="channel-cov">${(ch.coverage * 100).toFixed(1)}%</p>
       </div>
-      <select class="ink-select">${inkOptionsHtml(ch.ink)}</select>
+      <button class="ink-chip" type="button" title="잉크 고르기"><span class="chip-dot"></span><span class="chip-name"></span></button>
       <button class="remove" title="채널 삭제" ${inkChannels().length <= 1 ? "disabled" : ""}>×</button>
       <input class="opacity" type="range" min="1" max="100" value="${Math.round(ch.opacity * 100)}" title="농도" />
     `;
     channelList.appendChild(row);
     if (ch.paper) return;
-    const select = row.querySelector(".ink-select");
-    select.addEventListener("change", () => {
-      ch.ink = parseInt(select.value, 10);
-      paintInkLabel(row, ch);
-      renderPreview();
-    });
+    const chip = row.querySelector(".ink-chip");
+    paintChip(chip, ch);
+    chip.addEventListener("click", () =>
+      openPalette(ch, label, (ink) => {
+        ch.ink = ink;
+        paintChip(chip, ch);
+        renderPreview();
+      })
+    );
     row.querySelector(".vis input").addEventListener("change", (e) => {
       ch.visible = e.target.checked;
       renderPreview();
@@ -514,19 +487,57 @@ function renderChannelList() {
     const op = row.querySelector(".opacity");
     op.addEventListener("input", () => (ch.opacity = op.value / 100));
     op.addEventListener("change", renderPreview);
-    NiceSelect.bind(select, { searchable: true });
-    paintInkLabel(row, ch);
   });
   document.getElementById("addChannelBtn").disabled = !imageReady || channels.length >= MAX_CHANNELS;
 }
 
-function paintInkLabel(row, ch) {
-  const current = row.querySelector(".nice-select .current");
-  if (!current) return;
-  const rgb = inkRgb(ch);
-  const dark = !rgb || rgbToLab(...rgb)[0] < 15;
-  current.style.color = dark ? "white" : rgbCss(rgb);
+/* ---------- ink palette: every ink at once ---------- */
+
+const palette = document.getElementById("inkPalette");
+
+function closePalette() {
+  palette.classList.add("hidden");
+  palette.innerHTML = "";
 }
+
+function openPalette(ch, label, onPick) {
+  const near = nearestInk(ch);
+  const tile = (value, rgb, name, extra = "") => `
+    <button type="button" class="ink-tile${ch.ink === value ? " current" : ""}" data-ink="${value}">
+      <span class="tile-swatch${rgb ? "" : " none"}" style="${rgb ? "background:" + rgbCss(rgb) : ""}"></span>
+      <span class="tile-name">${name}</span>${extra}
+    </button>`;
+  palette.innerHTML = `
+    <div class="palette-panel" role="dialog" aria-label="잉크 고르기">
+      <div class="palette-head">
+        <span class="palette-detected" style="background:${rgbCss(ch.rgb)}"></span>
+        <h3>${label} 잉크 고르기</h3>
+        <button type="button" class="palette-close" title="닫기">×</button>
+      </div>
+      <div class="palette-grid">
+        ${INKS.map((ink, i) => tile(i, ink.rgb, ink.name, i === near ? '<span class="tile-badge">가장 가까움</span>' : "")).join("")}
+      </div>
+      <div class="palette-grid palette-extra">
+        ${tile(INK_ORIGINAL, ch.rgb, "감지된 색 그대로")}
+        ${tile(INK_NONE, null, "인쇄 안 함")}
+      </div>
+    </div>`;
+  palette.classList.remove("hidden");
+  palette.querySelectorAll(".ink-tile").forEach((b) =>
+    b.addEventListener("click", () => {
+      onPick(parseInt(b.dataset.ink, 10));
+      closePalette();
+    })
+  );
+  palette.querySelector(".palette-close").addEventListener("click", closePalette);
+}
+
+palette.addEventListener("click", (e) => {
+  if (e.target === palette) closePalette();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !palette.classList.contains("hidden")) closePalette();
+});
 
 /* ---------- separation of a full raster ---------- */
 
