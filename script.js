@@ -1,30 +1,91 @@
-// Riso separator — colour-group channels.
-// The image is split into groups of colours that look alike on screen
-// (k-means in CIELAB). Each group becomes one channel (one printing plate)
-// with its own ink. Channels can be added, picked from the image, or removed.
+// Riso separator — ink unmixing.
+// The image is treated as several transparent inks printed on top of each
+// other on white paper (multiply). The app finds those inks and, for every
+// pixel, how much of each ink is there. Each ink becomes one plate.
 
+// RISO ink colours (screen approximations of the published swatches)
 const INKS = [
-  { name: "Yellow", file: "yellow", rgb: [255, 232, 0] },
-  { name: "Fluo Pink", file: "pink", rgb: [255, 72, 176] },
-  { name: "Green", file: "green", rgb: [0, 169, 80] },
-  { name: "Blue", file: "blue", rgb: [0, 120, 191] },
-  { name: "Bright Red", file: "brightRed", rgb: [241, 80, 96] },
-  { name: "Black", file: "black", rgb: [5, 0, 5] },
-  { name: "Fluo Orange", file: "fluoOrange", rgb: [255, 116, 119] },
-  { name: "Fluo Green", file: "fluoGreen", rgb: [68, 214, 44] },
-  { name: "Light Grey", file: "lightGrey", rgb: [136, 137, 138] },
-  { name: "Md. Blue", file: "medBlue", rgb: [50, 85, 164] },
-  { name: "Teal", file: "teal", rgb: [0, 131, 138] },
-  { name: "Aqua", file: "aqua", rgb: [94, 200, 229] },
-  { name: "Purple", file: "purple", rgb: [118, 91, 167] },
-  { name: "Met. Gold", file: "metallicGold", rgb: [172, 147, 110] },
-];
+  ["Black", 0, 0, 0],
+  ["Burgundy", 145, 78, 114],
+  ["Blue", 0, 120, 191],
+  ["Green", 0, 169, 92],
+  ["Medium Blue", 50, 85, 164],
+  ["Bright Red", 241, 80, 96],
+  ["Risofederal Blue", 61, 85, 136],
+  ["Purple", 118, 91, 167],
+  ["Teal", 0, 131, 138],
+  ["Flat Gold", 187, 139, 65],
+  ["Hunter Green", 64, 112, 96],
+  ["Red", 255, 102, 94],
+  ["Brown", 146, 95, 82],
+  ["Yellow", 255, 232, 0],
+  ["Marine Red", 210, 81, 94],
+  ["Orange", 255, 108, 47],
+  ["Fluorescent Pink", 255, 72, 176],
+  ["Light Gray", 136, 137, 138],
+  ["Metallic Gold", 172, 147, 110],
+  ["Crimson", 228, 93, 80],
+  ["Fluorescent Orange", 255, 116, 119],
+  ["Cornflower", 98, 168, 229],
+  ["Sky Blue", 73, 130, 207],
+  ["Sea Blue", 0, 116, 162],
+  ["Lake", 35, 91, 168],
+  ["Indigo", 72, 77, 122],
+  ["Midnight", 67, 80, 96],
+  ["Mist", 213, 228, 192],
+  ["Granite", 165, 170, 168],
+  ["Charcoal", 112, 116, 124],
+  ["Smoky Teal", 95, 130, 137],
+  ["Steel", 55, 94, 119],
+  ["Slate", 94, 105, 94],
+  ["Turquoise", 0, 170, 147],
+  ["Emerald", 25, 151, 93],
+  ["Grass", 57, 126, 88],
+  ["Forest", 81, 110, 90],
+  ["Spruce", 74, 99, 93],
+  ["Moss", 104, 114, 77],
+  ["Sea Foam", 98, 194, 177],
+  ["Kelly Green", 103, 179, 70],
+  ["Light Teal", 0, 157, 165],
+  ["Ivy", 22, 155, 98],
+  ["Pine", 35, 126, 116],
+  ["Lagoon", 47, 97, 101],
+  ["Violet", 157, 122, 210],
+  ["Orchid", 170, 96, 191],
+  ["Plum", 132, 89, 145],
+  ["Raisin", 119, 93, 122],
+  ["Grape", 108, 93, 128],
+  ["Scarlet", 246, 80, 88],
+  ["Tomato", 210, 81, 94],
+  ["Cranberry", 209, 81, 122],
+  ["Maroon", 158, 76, 110],
+  ["Brick", 167, 81, 84],
+  ["Bright Olive Green", 180, 159, 41],
+  ["Light Lime", 227, 237, 85],
+  ["Fluorescent Green", 68, 214, 44],
+  ["Mint", 130, 216, 213],
+  ["Aqua", 94, 200, 229],
+  ["Melon", 255, 174, 59],
+  ["Sunflower", 255, 181, 17],
+  ["Apricot", 246, 160, 77],
+  ["Paprika", 238, 127, 75],
+  ["Pumpkin", 255, 111, 76],
+  ["Bright Gold", 186, 128, 50],
+  ["Copper", 189, 140, 102],
+  ["Mahogany", 142, 89, 90],
+  ["Bisque", 242, 205, 207],
+  ["Bubble Gum", 249, 132, 202],
+  ["Fluorescent Yellow", 255, 233, 22],
+  ["Fluorescent Red", 255, 76, 101],
+].map(([name, r, g, b]) => ({ name, rgb: [r, g, b] }));
+
 const INK_ORIGINAL = -1; // print with the detected colour itself
 const INK_NONE = -2; // paper: no plate
+const INK_MATCH_DE = 12; // only suggest a RISO ink this close to the detected colour
 
 const SAMPLE_MAX = 320; // analysis image is at most 320px on its long side
-const MAX_CHANNELS = 16;
-const PAPER_DE = 8; // a group this close to white is the paper itself
+const MAX_CHANNELS = 12;
+const PAPER_DE = 8; // a colour this close to white is paper
 
 let srcImg = document.getElementById("digimg");
 let imageName = "image";
@@ -33,15 +94,14 @@ let imageReady = false;
 // analysis sample: small raster + weighted histogram of its colours
 let sample = null;
 
-// channels: { rgb, lin, lab, paper, ink, opacity, visible, coverage }
-//   rgb/lin/lab = the group's solid colour; every pixel of the group is
-//   modelled as that colour printed at some density t (0…1) on white paper
+// channels[0] is always the paper; the rest are inks
+//   { rgb, lin, lab, paper, ink, opacity, visible, coverage }
 let channels = [];
-let cleanupRadius = 1; // speckle cleanup radius in original-image pixels
-let requestedCount = 4; // channel count the user asked for
+let noiseFloor = 1; // ink densities under this % are dropped
+let requestedCount = 5; // channel count the user asked for (paper included)
 let toneMode = "tone"; // "tone" = ink density per pixel, "solid" = on/off
 let perspectiveEnabled = false;
-let lutCache = null; // 18-bit colour key → packed (label, t), rebuilt when channels change
+let lut = null; // per 18-bit colour key: densities of every ink, rebuilt when inks change
 
 const fileButton = document.getElementById("fileButton");
 const processButton = document.getElementById("processBtn");
@@ -57,7 +117,6 @@ for (let i = 0; i < 256; i++) {
   const c = i / 255;
   LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
-// linear (0…1, 4096 steps) → sRGB byte
 const TO_SRGB = new Uint8Array(4097);
 for (let i = 0; i <= 4096; i++) {
   const c = i / 4096;
@@ -75,7 +134,6 @@ function linToLab(R, G, B) {
   z = f(z);
   return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
-
 const rgbToLab = (r, g, b) => linToLab(LIN[r], LIN[g], LIN[b]);
 
 function dist2(a, b) {
@@ -99,7 +157,7 @@ function defaultInkFor(ch) {
       best = i;
     }
   });
-  return best;
+  return bestD <= INK_MATCH_DE * INK_MATCH_DE ? best : INK_ORIGINAL;
 }
 
 function inkRgb(ch) {
@@ -108,72 +166,98 @@ function inkRgb(ch) {
   return null;
 }
 
-function rgbCss(rgb) {
-  return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-}
+const rgbCss = (rgb) => `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
 
 function makeChannel(lin, extra = {}) {
-  const rgb = [linToByte(lin[0]), linToByte(lin[1]), linToByte(lin[2])];
-  const lab = linToLab(lin[0], lin[1], lin[2]);
-  const ch = { rgb, lin: lin.slice(), lab, paper: dist2(lab, WHITE_LAB) < PAPER_DE * PAPER_DE, opacity: 1, visible: true, coverage: 0, ...extra };
+  const l = lin.map((v) => Math.max(1e-4, Math.min(1, v)));
+  const rgb = l.map(linToByte);
+  const lab = linToLab(l[0], l[1], l[2]);
+  const ch = { rgb, lin: l, lab, paper: dist2(lab, WHITE_LAB) < PAPER_DE * PAPER_DE, opacity: 1, visible: true, coverage: 0, ...extra };
   if (ch.ink === undefined) ch.ink = defaultInkFor(ch);
   return ch;
 }
 
-/* ---------- the colour model ----------
-   A pixel p (linear RGB) is explained by channel k as ink c_k printed at
-   density t on white: q = 1 - t·(1 - c_k). t is the projection of p onto
-   that line, and the fit error is ΔE(p, q). The best-fitting channel wins. */
+const paperChannel = () => makeChannel([1, 1, 1], { paper: true, ink: INK_NONE });
 
-// returns packed: label | (t·255) << 8
-function fitPixel(R, G, B, chs) {
-  const pl = linToLab(R, G, B);
-  const paperIdx = chs.findIndex((c) => c.paper);
-  if (paperIdx >= 0 && dist2(pl, WHITE_LAB) <= 4) return paperIdx; // ΔE ≤ 2 from white
-  let best = 0,
-    bestD = Infinity,
-    bestT = 0;
-  for (let k = 0; k < chs.length; k++) {
-    const ch = chs[k];
-    let t, d;
-    if (ch.paper) {
-      t = 0;
-      d = dist2(pl, WHITE_LAB);
-    } else {
-      const dx = 1 - ch.lin[0],
-        dy = 1 - ch.lin[1],
-        dz = 1 - ch.lin[2];
-      const len = dx * dx + dy * dy + dz * dz;
-      t = len > 1e-9 ? ((1 - R) * dx + (1 - G) * dy + (1 - B) * dz) / len : 1;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      d = dist2(pl, linToLab(1 - t * dx, 1 - t * dy, 1 - t * dz));
-    }
-    if (d < bestD - 1e-6) {
-      bestD = d;
-      best = k;
-      bestT = t;
-    }
-  }
-  return best | (Math.round(bestT * 255) << 8) | (Math.min(255, Math.round(bestD)) << 16);
+/* ---------- the ink model ----------
+   Optical density D = -ln(reflectance) adds up when transparent inks are
+   stacked, so a pixel's density is Σ s_k · D_k with s_k ∈ [0,1] the
+   strength of ink k. s is solved per colour with bounded coordinate
+   descent and a small sparsity penalty (prefer fewer inks). For the
+   plate, s is turned into dot coverage t so that a single ink at t on
+   paper reflects the same light: 1 - t(1 - c) = c^s. */
+
+const DMIN = 1e-3;
+
+function inkBasis(chs) {
+  return chs.map((ch) => {
+    const D = ch.lin.map((v) => -Math.log(Math.max(DMIN, v)));
+    const Y = 0.2126 * ch.lin[0] + 0.7152 * ch.lin[1] + 0.0722 * ch.lin[2];
+    return { D, DD: D[0] * D[0] + D[1] * D[1] + D[2] * D[2], Y };
+  });
 }
 
-// t of pixel under a given channel (used after speck cleanup relabels a pixel)
-function densityFor(R, G, B, ch) {
-  if (ch.paper) return 0;
-  const dx = 1 - ch.lin[0],
-    dy = 1 - ch.lin[1],
-    dz = 1 - ch.lin[2];
-  const len = dx * dx + dy * dy + dz * dz;
-  const t = len > 1e-9 ? ((1 - R) * dx + (1 - G) * dy + (1 - B) * dz) / len : 1;
-  return t < 0 ? 0 : t > 1 ? 1 : t;
+const LAMBDA = 0.004;
+
+// writes strengths into s (Float32Array length = basis.length), returns them
+function unmix(R, G, B, basis, s) {
+  const d0 = -Math.log(Math.max(DMIN, R)),
+    d1 = -Math.log(Math.max(DMIN, G)),
+    d2 = -Math.log(Math.max(DMIN, B));
+  let r0 = d0,
+    r1 = d1,
+    r2 = d2;
+  const K = basis.length;
+  for (let k = 0; k < K; k++) s[k] = 0;
+  if (d0 + d1 + d2 < 0.02) return s; // paper
+  for (let sweep = 0; sweep < 400; sweep++) {
+    let change = 0;
+    for (let k = 0; k < K; k++) {
+      const b = basis[k];
+      if (b.DD < 1e-6) continue;
+      const old = s[k];
+      let v = (r0 * b.D[0] + r1 * b.D[1] + r2 * b.D[2] + old * b.DD - LAMBDA) / b.DD;
+      v = v < 0 ? 0 : v > 1 ? 1 : v;
+      if (v !== old) {
+        const dv = v - old;
+        r0 -= dv * b.D[0];
+        r1 -= dv * b.D[1];
+        r2 -= dv * b.D[2];
+        s[k] = v;
+        change = Math.max(change, Math.abs(dv));
+      }
+    }
+    if (change < 1e-5) break;
+  }
+  return s;
+}
+
+// strength → dot coverage for the plate
+function coverage(s, b) {
+  if (s <= 0) return 0;
+  if (b.Y > 0.995) return s;
+  return (1 - Math.pow(b.Y, s)) / (1 - b.Y);
+}
+
+// ΔE² between a colour and its reconstruction from the inks
+function unmixError(lin, basis, s) {
+  let e0 = 0,
+    e1 = 0,
+    e2 = 0;
+  for (let k = 0; k < basis.length; k++) {
+    e0 += s[k] * basis[k].D[0];
+    e1 += s[k] * basis[k].D[1];
+    e2 += s[k] * basis[k].D[2];
+  }
+  return dist2(linToLab(lin[0], lin[1], lin[2]), linToLab(Math.exp(-e0), Math.exp(-e1), Math.exp(-e2)));
 }
 
 /* ---------- analysis ---------- */
 
 function buildSample() {
-  const s = Math.min(1, SAMPLE_MAX / Math.max(srcImg.naturalWidth, srcImg.naturalHeight));
-  const w = Math.max(1, Math.round(srcImg.naturalWidth * s));
-  const h = Math.max(1, Math.round(srcImg.naturalHeight * s));
+  const sc = Math.min(1, SAMPLE_MAX / Math.max(srcImg.naturalWidth, srcImg.naturalHeight));
+  const w = Math.max(1, Math.round(srcImg.naturalWidth * sc));
+  const h = Math.max(1, Math.round(srcImg.naturalHeight * sc));
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
@@ -182,180 +266,194 @@ function buildSample() {
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(srcImg, 0, 0, w, h);
   const rgb = ctx.getImageData(0, 0, w, h).data;
-
-  // histogram on 6 bits per channel
-  const keyOf = new Int32Array(w * h);
   const counts = new Map();
-  for (let p = 0, i = 0; p < w * h; p++, i += 4) {
+  for (let i = 0; i < rgb.length; i += 4) {
     const key = ((rgb[i] >> 2) << 12) | ((rgb[i + 1] >> 2) << 6) | (rgb[i + 2] >> 2);
-    keyOf[p] = key;
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   const n = counts.size;
-  const keys = new Int32Array(n),
-    weight = new Float32Array(n),
+  const weight = new Float32Array(n),
     lin = new Float32Array(n * 3);
   let j = 0;
   for (const [key, cnt] of counts) {
-    keys[j] = key;
     weight[j] = cnt;
     lin[j * 3] = LIN[((key >> 12) << 2) + 2];
     lin[j * 3 + 1] = LIN[(((key >> 6) & 63) << 2) + 2];
     lin[j * 3 + 2] = LIN[((key & 63) << 2) + 2];
     j++;
   }
-  sample = { w, h, rgb, keyOf, keys, weight, lin, n, total: w * h };
+  sample = { w, h, rgb, weight, lin, n, total: w * h };
 }
 
 const histLin = (j) => [sample.lin[j * 3], sample.lin[j * 3 + 1], sample.lin[j * 3 + 2]];
 
-function fitHistogram(chs) {
-  const out = new Int32Array(sample.n);
-  for (let j = 0; j < sample.n; j++) out[j] = fitPixel(sample.lin[j * 3], sample.lin[j * 3 + 1], sample.lin[j * 3 + 2], chs);
-  return out;
+// strengths of every histogram colour under the given inks: Float32Array n×K
+function unmixHistogram(inks) {
+  const basis = inkBasis(inks);
+  const K = inks.length;
+  const S = new Float32Array(sample.n * K);
+  const s = new Float32Array(K);
+  for (let j = 0; j < sample.n; j++) {
+    unmix(sample.lin[j * 3], sample.lin[j * 3 + 1], sample.lin[j * 3 + 2], basis, s);
+    S.set(s, j * K);
+  }
+  return { S, basis, K };
 }
 
-// the colour that today's channels explain worst (ignoring a handful of stray pixels)
-function worstExplained(chs) {
-  const fits = fitHistogram(chs);
-  const minW = Math.max(1, sample.total * 0.0003);
+// the colour the current inks explain worst (stray pixels count less)
+function worstExplained(inks) {
+  const { S, basis, K } = unmixHistogram(inks);
+  const minW = Math.max(1, sample.total * 0.0005);
   let best = -1,
-    bestScore = 0;
+    bestScore = 0,
+    bestErr = 0;
   for (let j = 0; j < sample.n; j++) {
-    const err = fits[j] >>> 16;
-    const score = err * Math.min(1, sample.weight[j] / minW);
+    const err = unmixError(histLin(j), basis, S.subarray(j * K, j * K + K));
+    const score = Math.sqrt(err) * Math.min(1, sample.weight[j] / minW);
     if (score > bestScore) {
       bestScore = score;
       best = j;
+      bestErr = err;
     }
   }
-  return best < 0 ? null : histLin(best);
+  return best < 0 ? null : { lin: histLin(best), de: Math.sqrt(bestErr) };
 }
 
-// Lloyd-style refinement: each channel's solid colour becomes the mean of
-// its members printed at (near) full density (t ≥ 0.9), so tints and soft edges of
-// a colour stay on that ink instead of dragging it toward white
-function refine(chs, iterations) {
+// each ink's colour becomes the mean of the pixels where it is printed
+// (almost) solid and (almost) alone
+function refineInks(inks, iterations) {
   for (let it = 0; it < iterations; it++) {
-    const fits = fitHistogram(chs);
-    const acc = chs.map(() => [0, 0, 0, 0]);
+    const { S, K } = unmixHistogram(inks);
+    const acc = inks.map(() => [0, 0, 0, 0]);
     for (let j = 0; j < sample.n; j++) {
-      const k = fits[j] & 255;
-      if (chs[k].paper || ((fits[j] >> 8) & 255) < 230) continue;
-      const wt = sample.weight[j];
-      const a = acc[k];
+      const row = S.subarray(j * K, j * K + K);
+      let top = -1,
+        others = 0;
+      for (let k = 0; k < K; k++) {
+        if (row[k] >= 0.9 && top < 0) top = k;
+        else others = Math.max(others, row[k]);
+      }
+      if (top < 0 || others > 0.12) continue;
+      const a = acc[top],
+        wt = sample.weight[j];
       a[0] += sample.lin[j * 3] * wt;
       a[1] += sample.lin[j * 3 + 1] * wt;
       a[2] += sample.lin[j * 3 + 2] * wt;
       a[3] += wt;
     }
     let moved = 0;
-    chs.forEach((ch, k) => {
+    inks.forEach((ch, k) => {
       const a = acc[k];
-      if (ch.paper || !a[3]) return;
+      if (a[3] < 1) return;
       const next = makeChannel([a[0] / a[3], a[1] / a[3], a[2] / a[3]], { ink: ch.ink });
       moved = Math.max(moved, dist2(next.lab, ch.lab));
-      Object.assign(ch, { rgb: next.rgb, lin: next.lin, lab: next.lab, paper: next.paper });
+      Object.assign(ch, { rgb: next.rgb, lin: next.lin, lab: next.lab });
     });
     if (moved < 0.25) break;
   }
 }
 
-// per channel: sample pixels whose whole 3×3 block belongs to it
-function interiorCounts(chs) {
-  const fits = fitHistogram(chs);
-  const idx = new Map();
-  for (let j = 0; j < sample.n; j++) idx.set(sample.keys[j], fits[j] & 255);
-  const { w, h, keyOf } = sample;
-  const labels = new Uint8Array(w * h);
-  for (let p = 0; p < w * h; p++) labels[p] = idx.get(keyOf[p]);
-  const out = new Array(chs.length).fill(0);
-  for (let y = 1; y < h - 1; y++)
-    for (let x = 1; x < w - 1; x++) {
-      const l = labels[y * w + x];
-      let solid = true;
-      for (let dy = -1; dy <= 1 && solid; dy++)
-        for (let dx = -1; dx <= 1; dx++)
-          if (labels[(y + dy) * w + x + dx] !== l) {
-            solid = false;
-            break;
-          }
-      if (solid) out[l]++;
-    }
-  return out;
-}
-
-function sampleCoverage(chs) {
-  const fits = fitHistogram(chs);
-  const cov = new Array(chs.length).fill(0);
-  for (let j = 0; j < sample.n; j++) {
-    const k = fits[j] & 255;
-    const t = ((fits[j] >> 8) & 255) / 255;
-    cov[k] += sample.weight[j] * (chs[k].paper ? 1 : t);
-  }
+// share of the sample each ink covers (mean dot coverage)
+function inkCoverage(inks) {
+  const { S, basis, K } = unmixHistogram(inks);
+  const cov = new Array(K).fill(0);
+  for (let j = 0; j < sample.n; j++)
+    for (let k = 0; k < K; k++) cov[k] += coverage(S[j * K + k], basis[k]) * sample.weight[j];
   return cov.map((c) => c / sample.total);
 }
 
-// full automatic analysis with up to k channels
-function analyze(k) {
-  k = Math.max(1, Math.min(MAX_CHANNELS, k | 0));
-  const chs = [makeChannel([1, 1, 1])]; // paper
-  while (chs.length < k) {
-    const c = worstExplained(chs);
-    if (!c) break;
-    const next = makeChannel(c);
-    if (next.paper) break; // nothing left but paper-white
-    chs.push(next);
-    refine(chs, 6);
+// inks whose own colour is just a mix of the others
+function redundantInk(inks) {
+  for (let i = inks.length - 1; i >= 0; i--) {
+    const others = inks.filter((_, j) => j !== i);
+    if (!others.length) continue;
+    const basis = inkBasis(others);
+    const s = unmix(inks[i].lin[0], inks[i].lin[1], inks[i].lin[2], basis, new Float32Array(others.length));
+    if (unmixError(inks[i].lin, basis, s) < 36) return i; // ΔE < 6
   }
-  refine(chs, 20);
+  return -1;
+}
 
-  // drop groups that are only soft edges between two others, or empty
-  const interior = interiorCounts(chs);
-  const minPixels = Math.max(1, sample.total * 0.0002);
-  let kept = chs.filter((ch, i) => (ch.paper ? i === chs.findIndex((c) => c.paper) : interior[i] >= minPixels));
-  // and solids that ended up on top of each other
-  kept = kept.filter((ch, i) => !kept.some((o, j) => j < i && dist2(o.lab, ch.lab) < 25));
-  if (kept.length < chs.length) refine(kept, 10);
-
-  const cov = sampleCoverage(kept);
+// full automatic analysis: up to k channels including paper
+function analyze(k) {
+  k = Math.max(2, Math.min(MAX_CHANNELS, k | 0));
+  const inks = [];
+  while (inks.length < k - 1) {
+    const w = worstExplained(inks);
+    if (!w || w.de < 6) break; // everything is explained
+    const ch = makeChannel(w.lin);
+    if (ch.paper) break;
+    inks.push(ch);
+    refineInks(inks, 8);
+    if (redundantInk(inks) >= 0) {
+      inks.splice(redundantInk(inks), 1);
+      refineInks(inks, 8);
+      break; // the extra ink only re-found an existing one
+    }
+  }
+  refineInks(inks, 20);
+  // prune until stable: inks that are a mix of the others (or duplicates),
+  // and inks that barely print anything
+  let kept = inks;
+  for (let pass = 0; pass < 8; pass++) {
+    const r = redundantInk(kept);
+    if (r >= 0) {
+      kept.splice(r, 1);
+      refineInks(kept, 10);
+      continue;
+    }
+    const cov = inkCoverage(kept);
+    const tiny = cov.findIndex((c) => c <= 0.0005);
+    if (tiny >= 0 && kept.length > 1) {
+      kept.splice(tiny, 1);
+      refineInks(kept, 10);
+      continue;
+    }
+    break;
+  }
+  const cov2 = inkCoverage(kept);
   kept.forEach((ch, i) => {
-    ch.coverage = cov[i];
+    ch.coverage = cov2[i];
     ch.ink = defaultInkFor(ch);
   });
-  // paper first, then by ink coverage
-  channels = kept.sort((a, b) => (b.paper - a.paper) || b.coverage - a.coverage);
-  lutCache = null;
+  kept.sort((a, b) => b.coverage - a.coverage);
+  channels = [paperChannel(), ...kept];
+  lut = null;
 }
 
 /* ---------- channel editing ---------- */
 
+const inkChannels = () => channels.filter((c) => !c.paper);
+
 function addAutoChannel() {
   if (!sample || channels.length >= MAX_CHANNELS) return;
-  const c = worstExplained(channels);
-  if (!c) return;
-  const inks = channels.map((ch) => ch.ink);
-  channels.push(makeChannel(c));
-  refine(channels, 10);
-  channels.forEach((ch, i) => {
-    if (i < inks.length) ch.ink = inks[i];
-    else ch.ink = defaultInkFor(ch);
-  });
-  lutCache = null;
+  const inks = inkChannels();
+  const w = worstExplained(inks);
+  if (!w) return;
+  const ch = makeChannel(w.lin);
+  if (ch.paper) return;
+  const keep = inks.map((c) => c.ink);
+  inks.push(ch);
+  refineInks(inks, 10);
+  inks.forEach((c, i) => (c.ink = i < keep.length ? keep[i] : defaultInkFor(c)));
+  channels = [channels[0], ...inks];
+  lut = null;
   afterChannelsChanged();
 }
 
 function addChannelFromColor(rgb) {
   if (channels.length >= MAX_CHANNELS) return;
-  channels.push(makeChannel([LIN[rgb[0]], LIN[rgb[1]], LIN[rgb[2]]]));
-  lutCache = null;
+  const ch = makeChannel([LIN[rgb[0]], LIN[rgb[1]], LIN[rgb[2]]]);
+  if (ch.paper) return;
+  channels.push(ch);
+  lut = null;
   afterChannelsChanged();
 }
 
 function removeChannel(i) {
-  if (channels.length <= 1) return;
+  if (channels[i].paper || inkChannels().length <= 1) return;
   channels.splice(i, 1);
-  lutCache = null;
+  lut = null;
   afterChannelsChanged();
 }
 
@@ -373,28 +471,35 @@ function inkOptionsHtml(selected) {
   INKS.forEach((ink, i) => {
     html += `<option value="${i}"${selected === i ? " selected" : ""}>${ink.name}</option>`;
   });
-  html += `<option value="${INK_NONE}"${selected === INK_NONE ? " selected" : ""}>None (종이)</option>`;
+  html += `<option value="${INK_NONE}"${selected === INK_NONE ? " selected" : ""}>None (인쇄 안 함)</option>`;
   return html;
 }
 
 function renderChannelList() {
   channelList.innerHTML = "";
+  let n = 0;
   channels.forEach((ch, i) => {
     const row = document.createElement("div");
-    row.className = "channel-row";
-    row.innerHTML = `
+    row.className = "channel-row" + (ch.paper ? " paper-row" : "");
+    const label = ch.paper ? "종이" : `잉크 ${++n}`;
+    row.innerHTML = ch.paper
+      ? `<span class="swatch" style="background:#fff"></span>
+         <div class="channel-meta"><p class="channel-name">${label}</p><p class="channel-cov">${(ch.coverage * 100).toFixed(1)}%</p></div>`
+      : `
       <label class="vis" title="미리보기에서 보이기/숨기기">
         <input type="checkbox" ${ch.visible ? "checked" : ""} />
         <span class="swatch" style="background:${rgbCss(ch.rgb)}"></span>
       </label>
       <div class="channel-meta">
-        <p class="channel-name">${ch.paper ? "종이" : "채널 " + i}</p>
+        <p class="channel-name">${label}</p>
         <p class="channel-cov">${(ch.coverage * 100).toFixed(1)}%</p>
       </div>
       <select class="ink-select">${inkOptionsHtml(ch.ink)}</select>
-      <button class="remove" title="채널 삭제" ${channels.length <= 1 ? "disabled" : ""}>×</button>
+      <button class="remove" title="채널 삭제" ${inkChannels().length <= 1 ? "disabled" : ""}>×</button>
       <input class="opacity" type="range" min="1" max="100" value="${Math.round(ch.opacity * 100)}" title="농도" />
     `;
+    channelList.appendChild(row);
+    if (ch.paper) return;
     const select = row.querySelector(".ink-select");
     select.addEventListener("change", () => {
       ch.ink = parseInt(select.value, 10);
@@ -409,8 +514,7 @@ function renderChannelList() {
     const op = row.querySelector(".opacity");
     op.addEventListener("input", () => (ch.opacity = op.value / 100));
     op.addEventListener("change", renderPreview);
-    channelList.appendChild(row);
-    NiceSelect.bind(select, { searchable: false });
+    NiceSelect.bind(select, { searchable: true });
     paintInkLabel(row, ch);
   });
   document.getElementById("addChannelBtn").disabled = !imageReady || channels.length >= MAX_CHANNELS;
@@ -426,52 +530,26 @@ function paintInkLabel(row, ch) {
 
 /* ---------- separation of a full raster ---------- */
 
-function fitter() {
-  if (!lutCache) lutCache = new Int32Array(1 << 18).fill(-1);
-  const lut = lutCache;
-  const chs = channels;
+// per 18-bit colour key → dot coverage (0…255) of every ink, memoised
+function coverageLookup(inks) {
+  const K = inks.length;
+  if (!lut || lut.K !== K) lut = { K, done: new Uint8Array(1 << 18), t: new Uint8Array((1 << 18) * K) };
+  const basis = inkBasis(inks);
+  const s = new Float32Array(K);
   return (r, g, b) => {
     const key = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
-    let v = lut[key];
-    if (v < 0) v = lut[key] = fitPixel(LIN[(r & 252) + 2], LIN[(g & 252) + 2], LIN[(b & 252) + 2], chs);
-    return v;
+    const o = key * K;
+    if (!lut.done[key]) {
+      unmix(LIN[(r & 252) + 2], LIN[(g & 252) + 2], LIN[(b & 252) + 2], basis, s);
+      for (let k = 0; k < K; k++) lut.t[o + k] = Math.round(255 * coverage(s[k], basis[k]));
+      lut.done[key] = 1;
+    }
+    return o;
   };
 }
 
-// majority (mode) filter on labels: stray specks join the surrounding blob
-function cleanupLabels(labels, w, h, radius, k) {
-  if (radius < 1) return labels;
-  const bestCount = new Int32Array(w * h);
-  const out = new Uint8Array(labels);
-  const sat = new Int32Array((w + 1) * (h + 1));
-  for (let lab = 0; lab < k; lab++) {
-    for (let y = 0; y < h; y++) {
-      let rowSum = 0;
-      for (let x = 0; x < w; x++) {
-        rowSum += labels[y * w + x] === lab ? 1 : 0;
-        sat[(y + 1) * (w + 1) + x + 1] = sat[y * (w + 1) + x + 1] + rowSum;
-      }
-    }
-    for (let y = 0; y < h; y++) {
-      const y0 = Math.max(0, y - radius),
-        y1 = Math.min(h, y + radius + 1);
-      for (let x = 0; x < w; x++) {
-        const x0 = Math.max(0, x - radius),
-          x1 = Math.min(w, x + radius + 1);
-        const c = sat[y1 * (w + 1) + x1] - sat[y0 * (w + 1) + x1] - sat[y1 * (w + 1) + x0] + sat[y0 * (w + 1) + x0];
-        const p = y * w + x;
-        if (c > bestCount[p]) {
-          bestCount[p] = c;
-          out[p] = lab;
-        }
-      }
-    }
-  }
-  return out;
-}
-
-// draws the source at w×h → { labels, t } where t = ink density 0…255
-function separate(w, h, radius) {
+// draws the source at w×h → { t: dot coverage per pixel per ink (0…255), K, inks }
+function separate(w, h) {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
@@ -480,74 +558,77 @@ function separate(w, h, radius) {
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(srcImg, 0, 0, w, h);
   const data = ctx.getImageData(0, 0, w, h).data;
-  const fit = fitter();
+  const inks = inkChannels();
+  const K = inks.length;
+  const look = coverageLookup(inks);
   const n = w * h;
-  let labels = new Uint8Array(n);
-  const t = new Uint8Array(n);
+  const t = new Uint8Array(n * K);
+  const floor = Math.round((noiseFloor / 100) * 255);
+  const solid = toneMode === "solid";
   for (let p = 0, i = 0; p < n; p++, i += 4) {
-    const v = fit(data[i], data[i + 1], data[i + 2]);
-    labels[p] = v & 255;
-    t[p] = (v >> 8) & 255;
-  }
-  const cleaned = cleanupLabels(labels, w, h, radius, channels.length);
-  if (cleaned !== labels) {
-    for (let p = 0, i = 0; p < n; p++, i += 4) {
-      if (cleaned[p] !== labels[p])
-        t[p] = Math.round(255 * densityFor(LIN[data[i]], LIN[data[i + 1]], LIN[data[i + 2]], channels[cleaned[p]]));
+    const o = look(data[i], data[i + 1], data[i + 2]);
+    for (let k = 0; k < K; k++) {
+      let v = lut.t[o + k];
+      if (v < floor) v = 0;
+      else if (solid) v = v >= 128 ? 255 : 0;
+      t[p * K + k] = v;
     }
-    labels = cleaned;
   }
-  if (toneMode === "solid") for (let p = 0; p < n; p++) t[p] = t[p] >= 128 ? 255 : 0;
-  return { labels, t, w, h };
+  return { t, K, inks, w, h };
 }
 
-// ink amount (0…1) of channel i at pixel p
-function inkAmount(sep, p, i) {
-  return sep.labels[p] === i ? (sep.t[p] / 255) * channels[i].opacity : 0;
-}
-
-// composite of all visible inks on white paper (multiply in linear light)
+// all visible inks on white paper; a dot area t of ink c reflects 1 - t(1-c)
 function compositeCanvas(sep) {
-  const { w, h } = sep;
+  const { w, h, K, inks, t } = sep;
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
   const ctx = c.getContext("2d");
   const img = ctx.createImageData(w, h);
   const d = img.data;
-  const inks = channels.map((ch) => {
+  const ink = inks.map((ch) => {
     const rgb = ch.visible ? inkRgb(ch) : null;
-    return rgb ? [1 - LIN[rgb[0]], 1 - LIN[rgb[1]], 1 - LIN[rgb[2]]] : null;
+    return rgb ? [1 - LIN[rgb[0]], 1 - LIN[rgb[1]], 1 - LIN[rgb[2]], ch.opacity / 255] : null;
   });
   for (let p = 0, i = 0; p < w * h; p++, i += 4) {
-    const k = sep.labels[p];
-    const ink = inks[k];
-    const a = ink ? (sep.t[p] / 255) * channels[k].opacity : 0;
-    d[i] = linToByte(1 - a * (ink ? ink[0] : 0));
-    d[i + 1] = linToByte(1 - a * (ink ? ink[1] : 0));
-    d[i + 2] = linToByte(1 - a * (ink ? ink[2] : 0));
+    let R = 1,
+      G = 1,
+      B = 1;
+    for (let k = 0; k < K; k++) {
+      const v = t[p * K + k];
+      const q = ink[k];
+      if (!v || !q) continue;
+      const a = v * q[3];
+      R *= 1 - a * q[0];
+      G *= 1 - a * q[1];
+      B *= 1 - a * q[2];
+    }
+    d[i] = linToByte(R);
+    d[i + 1] = linToByte(G);
+    d[i + 2] = linToByte(B);
     d[i + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
   return c;
 }
 
-// one channel as ink with alpha = density (3D view)
-function layerCanvas(sep, idx, rgb) {
-  const { w, h } = sep;
+// one ink with alpha = coverage (3D view)
+function layerCanvas(sep, k, rgb) {
+  const { w, h, K, t } = sep;
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
   const ctx = c.getContext("2d");
   const img = ctx.createImageData(w, h);
   const d = img.data;
+  const op = sep.inks[k].opacity;
   for (let p = 0, i = 0; p < w * h; p++, i += 4) {
-    const a = inkAmount(sep, p, idx);
-    if (a > 0) {
+    const v = t[p * K + k];
+    if (v) {
       d[i] = rgb[0];
       d[i + 1] = rgb[1];
       d[i + 2] = rgb[2];
-      d[i + 3] = Math.round(255 * a);
+      d[i + 3] = Math.round(v * op);
     }
   }
   ctx.putImageData(img, 0, 0);
@@ -570,15 +651,23 @@ function previewSize() {
 function renderPreview() {
   if (!imageReady || !channels.length) return;
   const { cssW, cssH, w, h } = previewSize();
-  const sep = separate(w, h, Math.round((cleanupRadius * w) / srcImg.naturalWidth));
+  const sep = separate(w, h);
 
-  // coverage = average ink density (paper: share of untouched pixels)
-  const cov = new Array(channels.length).fill(0);
-  for (let p = 0; p < sep.labels.length; p++) {
-    const k = sep.labels[p];
-    cov[k] += channels[k].paper ? 1 : sep.t[p] / 255;
+  // coverage: mean dot coverage per ink; paper = pixels with no ink at all
+  const n = w * h;
+  const cov = new Array(sep.K).fill(0);
+  let bare = 0;
+  for (let p = 0; p < n; p++) {
+    let any = false;
+    for (let k = 0; k < sep.K; k++) {
+      const v = sep.t[p * sep.K + k];
+      cov[k] += v;
+      if (v) any = true;
+    }
+    if (!any) bare++;
   }
-  channels.forEach((ch, i) => (ch.coverage = cov[i] / sep.labels.length));
+  sep.inks.forEach((ch, k) => (ch.coverage = cov[k] / 255 / n));
+  channels[0].coverage = bare / n;
   channelList.querySelectorAll(".channel-cov").forEach((el, i) => {
     el.textContent = (channels[i].coverage * 100).toFixed(1) + "%";
   });
@@ -602,15 +691,13 @@ function renderPreview() {
   };
 
   if (!perspectiveEnabled) {
-    // one flat image, composited in JS exactly like the download
     place(compositeCanvas(sep), "image flat");
   } else {
-    // separate plates lifted apart for the 3D view
     let z = 0;
-    channels.forEach((ch, i) => {
+    sep.inks.forEach((ch, k) => {
       const rgb = inkRgb(ch);
       if (!rgb || !ch.visible) return;
-      const div = place(layerCanvas(sep, i, rgb), "image stack blending");
+      const div = place(layerCanvas(sep, k, rgb), "image stack blending");
       div.style.transform = `translateZ(${(z += 40)}px)`;
     });
   }
@@ -688,9 +775,7 @@ function saveBlob(blob, filename) {
   });
 }
 
-function safeName(s) {
-  return s.replace(/[\\/:*?"<>|]+/g, "-").trim();
-}
+const safeName = (s) => s.replace(/[\\/:*?"<>|]+/g, "-").trim();
 
 function inkDisplayName(ch) {
   if (ch.ink === INK_ORIGINAL) return "#" + ch.rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
@@ -698,28 +783,28 @@ function inkDisplayName(ch) {
 }
 
 function fullSizeSeparation() {
-  return separate(srcImg.naturalWidth, srcImg.naturalHeight, cleanupRadius);
+  return separate(srcImg.naturalWidth, srcImg.naturalHeight);
 }
 
-// one plate per ink (channels sharing an ink print on the same drum),
-// greyscale: black = full ink, grey = partial density
+// one plate per ink (inks given the same RISO colour print on one drum),
+// greyscale: black = full ink, grey = partial dot coverage
 function buildPlates(sep) {
   const groups = new Map();
-  channels.forEach((ch, i) => {
+  sep.inks.forEach((ch, k) => {
     if (ch.ink === INK_NONE) return;
     const name = inkDisplayName(ch);
     if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(i);
+    groups.get(name).push(k);
   });
-  const n = sep.w * sep.h;
+  const n = sep.w * sep.h,
+    K = sep.K;
   const plates = [];
-  for (const [name, idxs] of groups) {
-    const amount = new Float32Array(channels.length);
-    idxs.forEach((i) => (amount[i] = channels[i].opacity));
+  for (const [name, ks] of groups) {
     const gray = new Uint8Array(n);
     for (let p = 0; p < n; p++) {
-      const k = sep.labels[p];
-      gray[p] = Math.round(255 * (1 - (amount[k] * sep.t[p]) / 255));
+      let keep = 1; // overlapping same-ink channels add up as dot area
+      for (const k of ks) keep *= 1 - (sep.t[p * K + k] / 255) * sep.inks[k].opacity;
+      gray[p] = Math.round(255 * keep);
     }
     plates.push({ name, gray });
   }
@@ -865,7 +950,7 @@ srcImg.addEventListener("click", (e) => {
 });
 
 function readRequestedCount() {
-  requestedCount = Math.max(1, Math.min(MAX_CHANNELS, parseInt(countInput.value, 10) || 4));
+  requestedCount = Math.max(2, Math.min(MAX_CHANNELS, parseInt(countInput.value, 10) || 5));
   countInput.value = requestedCount;
 }
 
@@ -880,12 +965,12 @@ document.getElementById("analyzeBtn").addEventListener("click", () => {
 
 document.getElementById("addChannelBtn").addEventListener("click", addAutoChannel);
 
-const cleanupSlider = document.getElementById("cleanup");
-cleanupSlider.addEventListener("input", () => {
-  cleanupRadius = parseInt(cleanupSlider.value, 10);
-  document.getElementById("cleanupValue").textContent = cleanupRadius;
+const floorSlider = document.getElementById("noiseFloor");
+floorSlider.addEventListener("input", () => {
+  noiseFloor = parseInt(floorSlider.value, 10);
+  document.getElementById("noiseFloorValue").textContent = noiseFloor;
 });
-cleanupSlider.addEventListener("change", renderPreview);
+floorSlider.addEventListener("change", renderPreview);
 
 document.querySelectorAll('input[name="toneMode"]').forEach((el) =>
   el.addEventListener("change", () => {

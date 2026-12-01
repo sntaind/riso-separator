@@ -53,21 +53,21 @@
           <span id="pdfStatus" class="pdf-status"></span>
         </div>
 
-        <h3>색 묶음 채널</h3>
+        <h3>잉크 분판</h3>
         <p class="hint">
-          화면에서 같은 색으로 보이는 부분을 한 덩어리씩 묶어 채널로 만듭니다.
-          왼쪽 원본 이미지를 클릭하면 그 색으로 채널을 하나 더 만듭니다.
+          그림을 여러 잉크가 겹쳐 찍힌 것으로 보고, 잉크마다 픽셀별 농도를 구해 판을 만듭니다.
+          겹친 부분은 두 판에 모두 들어갑니다. 왼쪽 원본을 클릭하면 그 색을 잉크로 추가합니다.
         </p>
         <div class="analyze-row">
-          <h4>채널 수</h4>
-          <input type="number" id="channelCount" min="1" max="16" value="4" />
+          <h4>채널 수(종이 포함)</h4>
+          <input type="number" id="channelCount" min="2" max="12" value="5" />
           <button class="button ui" type="button" id="analyzeBtn" disabled>
             <h4>자동으로 다시 묶기</h4>
           </button>
         </div>
         <div id="channelList" class="channel-list"></div>
         <button class="button add" type="button" id="addChannelBtn" disabled>
-          <h3>+ 채널 추가</h3>
+          <h3>+ 잉크 추가</h3>
         </button>
 
         <h4>농도 표현</h4>
@@ -76,8 +76,8 @@
           <label><input type="radio" name="toneMode" value="solid" /> 단색 (있다/없다)</label>
         </div>
 
-        <h4>잡티 정리: <span id="cleanupValue">1</span>px (원본 기준)</h4>
-        <input type="range" min="0" max="10" value="1" id="cleanup" />
+        <h4>옅은 잉크 버리기: <span id="noiseFloorValue">1</span>% 미만</h4>
+        <input type="range" min="0" max="20" value="1" id="noiseFloor" />
 
         <h3>Process image</h3>
 

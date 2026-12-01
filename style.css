@@ -788,3 +788,22 @@ input[type="range"]:focus::-ms-fill-upper {
   margin: 6px 0 4px;
   font-size: 13px;
 }
+
+.channel-row.paper-row {
+  grid-template-areas: "vis meta";
+  grid-template-columns: auto 1fr;
+  padding-bottom: 6px;
+}
+
+.channel-row.paper-row .swatch {
+  grid-area: vis;
+}
+
+.nice-select .nice-select-search-box input {
+  font: inherit;
+}
+
+.nice-select .list {
+  max-height: 260px;
+  overflow-y: auto;
+}
