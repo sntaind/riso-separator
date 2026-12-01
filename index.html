@@ -66,6 +66,12 @@
           <h3>+ 채널 추가</h3>
         </button>
 
+        <h4>농도 표현</h4>
+        <div class="tone-row">
+          <label><input type="radio" name="toneMode" value="tone" checked /> 그라데이션 (망점용 회색)</label>
+          <label><input type="radio" name="toneMode" value="solid" /> 단색 (있다/없다)</label>
+        </div>
+
         <h4>잡티 정리: <span id="cleanupValue">1</span>px (원본 기준)</h4>
         <input type="range" min="0" max="10" value="1" id="cleanup" />
 
@@ -126,7 +132,7 @@
               />
             </svg>
 
-            Download image
+            PDF로 합본 내보내기
           </h3>
         </button>
         <button
@@ -146,7 +152,7 @@
                 />
               </g>
             </svg>
-            Download layers
+            PDF로 색별 판 내보내기
           </h3>
         </button>
 

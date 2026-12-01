@@ -24,20 +24,24 @@ const INK_NONE = -2; // paper: no plate
 
 const SAMPLE_MAX = 320; // analysis image is at most 320px on its long side
 const MAX_CHANNELS = 16;
+const PAPER_DE = 8; // a group this close to white is the paper itself
 
 let srcImg = document.getElementById("digimg");
 let imageName = "image";
 let imageReady = false;
 
-// analysis sample (small)
-let sample = null; // { w, h, rgb: Uint8ClampedArray, lab: Float32Array }
+// analysis sample: small raster + weighted histogram of its colours
+let sample = null;
 
-// channels: { lab:[L,a,b], rgb:[r,g,b], ink, opacity, visible, coverage }
+// channels: { rgb, lin, lab, paper, ink, opacity, visible, coverage }
+//   rgb/lin/lab = the group's solid colour; every pixel of the group is
+//   modelled as that colour printed at some density t (0…1) on white paper
 let channels = [];
 let cleanupRadius = 1; // speckle cleanup radius in original-image pixels
 let requestedCount = 4; // channel count the user asked for
+let toneMode = "tone"; // "tone" = ink density per pixel, "solid" = on/off
 let perspectiveEnabled = false;
-let lutCache = null; // Map from 18-bit rgb key → label, rebuilt when centres change
+let lutCache = null; // 18-bit colour key → packed (label, t), rebuilt when channels change
 
 const fileButton = document.getElementById("fileButton");
 const processButton = document.getElementById("processBtn");
@@ -48,15 +52,20 @@ const countInput = document.getElementById("channelCount");
 
 /* ---------- colour maths ---------- */
 
-function srgbToLinear(c) {
-  c /= 255;
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+const LIN = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const c = i / 255;
+  LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
+// linear (0…1, 4096 steps) → sRGB byte
+const TO_SRGB = new Uint8Array(4097);
+for (let i = 0; i <= 4096; i++) {
+  const c = i / 4096;
+  TO_SRGB[i] = Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055));
+}
+const linToByte = (v) => TO_SRGB[Math.max(0, Math.min(4096, Math.round(v * 4096)))];
 
-function rgbToLab(r, g, b) {
-  const R = srgbToLinear(r),
-    G = srgbToLinear(g),
-    B = srgbToLinear(b);
+function linToLab(R, G, B) {
   let x = (R * 0.4124 + G * 0.3576 + B * 0.1805) / 0.95047;
   let y = R * 0.2126 + G * 0.7152 + B * 0.0722;
   let z = (R * 0.0193 + G * 0.1192 + B * 0.9505) / 1.08883;
@@ -67,6 +76,8 @@ function rgbToLab(r, g, b) {
   return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
 }
 
+const rgbToLab = (r, g, b) => linToLab(LIN[r], LIN[g], LIN[b]);
+
 function dist2(a, b) {
   const dl = a[0] - b[0],
     da = a[1] - b[1],
@@ -74,15 +85,15 @@ function dist2(a, b) {
   return dl * dl + da * da + db * db;
 }
 
+const WHITE_LAB = [100, 0, 0];
 const INK_LABS = INKS.map((ink) => rgbToLab(...ink.rgb));
 
-function defaultInkFor(lab) {
-  const chroma = Math.hypot(lab[1], lab[2]);
-  if (lab[0] > 90 && chroma < 8) return INK_NONE; // near-white → paper
+function defaultInkFor(ch) {
+  if (ch.paper) return INK_NONE;
   let best = 0,
     bestD = Infinity;
   INK_LABS.forEach((l, i) => {
-    const d = dist2(l, lab);
+    const d = dist2(l, ch.lab);
     if (d < bestD) {
       bestD = d;
       best = i;
@@ -101,7 +112,63 @@ function rgbCss(rgb) {
   return `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
 }
 
-/* ---------- analysis (k-means on a small sample) ---------- */
+function makeChannel(lin, extra = {}) {
+  const rgb = [linToByte(lin[0]), linToByte(lin[1]), linToByte(lin[2])];
+  const lab = linToLab(lin[0], lin[1], lin[2]);
+  const ch = { rgb, lin: lin.slice(), lab, paper: dist2(lab, WHITE_LAB) < PAPER_DE * PAPER_DE, opacity: 1, visible: true, coverage: 0, ...extra };
+  if (ch.ink === undefined) ch.ink = defaultInkFor(ch);
+  return ch;
+}
+
+/* ---------- the colour model ----------
+   A pixel p (linear RGB) is explained by channel k as ink c_k printed at
+   density t on white: q = 1 - t·(1 - c_k). t is the projection of p onto
+   that line, and the fit error is ΔE(p, q). The best-fitting channel wins. */
+
+// returns packed: label | (t·255) << 8
+function fitPixel(R, G, B, chs) {
+  const pl = linToLab(R, G, B);
+  const paperIdx = chs.findIndex((c) => c.paper);
+  if (paperIdx >= 0 && dist2(pl, WHITE_LAB) <= 4) return paperIdx; // ΔE ≤ 2 from white
+  let best = 0,
+    bestD = Infinity,
+    bestT = 0;
+  for (let k = 0; k < chs.length; k++) {
+    const ch = chs[k];
+    let t, d;
+    if (ch.paper) {
+      t = 0;
+      d = dist2(pl, WHITE_LAB);
+    } else {
+      const dx = 1 - ch.lin[0],
+        dy = 1 - ch.lin[1],
+        dz = 1 - ch.lin[2];
+      const len = dx * dx + dy * dy + dz * dz;
+      t = len > 1e-9 ? ((1 - R) * dx + (1 - G) * dy + (1 - B) * dz) / len : 1;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      d = dist2(pl, linToLab(1 - t * dx, 1 - t * dy, 1 - t * dz));
+    }
+    if (d < bestD - 1e-6) {
+      bestD = d;
+      best = k;
+      bestT = t;
+    }
+  }
+  return best | (Math.round(bestT * 255) << 8) | (Math.min(255, Math.round(bestD)) << 16);
+}
+
+// t of pixel under a given channel (used after speck cleanup relabels a pixel)
+function densityFor(R, G, B, ch) {
+  if (ch.paper) return 0;
+  const dx = 1 - ch.lin[0],
+    dy = 1 - ch.lin[1],
+    dz = 1 - ch.lin[2];
+  const len = dx * dx + dy * dy + dz * dz;
+  const t = len > 1e-9 ? ((1 - R) * dx + (1 - G) * dy + (1 - B) * dz) / len : 1;
+  return t < 0 ? 0 : t > 1 ? 1 : t;
+}
+
+/* ---------- analysis ---------- */
 
 function buildSample() {
   const s = Math.min(1, SAMPLE_MAX / Math.max(srcImg.naturalWidth, srcImg.naturalHeight));
@@ -115,144 +182,94 @@ function buildSample() {
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(srcImg, 0, 0, w, h);
   const rgb = ctx.getImageData(0, 0, w, h).data;
-  const lab = new Float32Array(w * h * 3);
-  for (let i = 0, j = 0; i < rgb.length; i += 4, j += 3) {
-    const L = rgbToLab(rgb[i], rgb[i + 1], rgb[i + 2]);
-    lab[j] = L[0];
-    lab[j + 1] = L[1];
-    lab[j + 2] = L[2];
-  }
-  sample = { w, h, rgb, lab };
-}
 
-function sampleLab(i) {
-  return [sample.lab[i * 3], sample.lab[i * 3 + 1], sample.lab[i * 3 + 2]];
-}
-
-// sample index farthest from every given centre (deterministic farthest point)
-function farthestSample(centres) {
-  const n = sample.w * sample.h;
-  let best = 0,
-    bestD = -1;
-  for (let i = 0; i < n; i++) {
-    const p = sampleLab(i);
-    let d = Infinity;
-    for (const c of centres) d = Math.min(d, dist2(p, c));
-    if (d > bestD) {
-      bestD = d;
-      best = i;
-    }
-  }
-  return best;
-}
-
-// most common colour (coarse histogram) — deterministic first seed
-function dominantSampleLab() {
+  // histogram on 6 bits per channel
+  const keyOf = new Int32Array(w * h);
   const counts = new Map();
-  const n = sample.w * sample.h;
-  let bestKey = 0,
-    bestCount = 0;
-  for (let i = 0; i < n; i++) {
-    const r = sample.rgb[i * 4] >> 4,
-      g = sample.rgb[i * 4 + 1] >> 4,
-      b = sample.rgb[i * 4 + 2] >> 4;
-    const key = (r << 8) | (g << 4) | b;
-    const c = (counts.get(key) || 0) + 1;
-    counts.set(key, c);
-    if (c > bestCount) {
-      bestCount = c;
-      bestKey = key;
-    }
+  for (let p = 0, i = 0; p < w * h; p++, i += 4) {
+    const key = ((rgb[i] >> 2) << 12) | ((rgb[i + 1] >> 2) << 6) | (rgb[i + 2] >> 2);
+    keyOf[p] = key;
+    counts.set(key, (counts.get(key) || 0) + 1);
   }
-  return rgbToLab(((bestKey >> 8) << 4) + 8, (((bestKey >> 4) & 15) << 4) + 8, ((bestKey & 15) << 4) + 8);
+  const n = counts.size;
+  const keys = new Int32Array(n),
+    weight = new Float32Array(n),
+    lin = new Float32Array(n * 3);
+  let j = 0;
+  for (const [key, cnt] of counts) {
+    keys[j] = key;
+    weight[j] = cnt;
+    lin[j * 3] = LIN[((key >> 12) << 2) + 2];
+    lin[j * 3 + 1] = LIN[(((key >> 6) & 63) << 2) + 2];
+    lin[j * 3 + 2] = LIN[((key & 63) << 2) + 2];
+    j++;
+  }
+  sample = { w, h, rgb, keyOf, keys, weight, lin, n, total: w * h };
 }
 
-// Lloyd iterations; refines centres in place, returns per-sample labels
-function refine(centres, iterations) {
-  const n = sample.w * sample.h;
-  const labels = new Int32Array(n);
+const histLin = (j) => [sample.lin[j * 3], sample.lin[j * 3 + 1], sample.lin[j * 3 + 2]];
+
+function fitHistogram(chs) {
+  const out = new Int32Array(sample.n);
+  for (let j = 0; j < sample.n; j++) out[j] = fitPixel(sample.lin[j * 3], sample.lin[j * 3 + 1], sample.lin[j * 3 + 2], chs);
+  return out;
+}
+
+// the colour that today's channels explain worst (ignoring a handful of stray pixels)
+function worstExplained(chs) {
+  const fits = fitHistogram(chs);
+  const minW = Math.max(1, sample.total * 0.0003);
+  let best = -1,
+    bestScore = 0;
+  for (let j = 0; j < sample.n; j++) {
+    const err = fits[j] >>> 16;
+    const score = err * Math.min(1, sample.weight[j] / minW);
+    if (score > bestScore) {
+      bestScore = score;
+      best = j;
+    }
+  }
+  return best < 0 ? null : histLin(best);
+}
+
+// Lloyd-style refinement: each channel's solid colour becomes the mean of
+// its members printed at (near) full density (t ≥ 0.9), so tints and soft edges of
+// a colour stay on that ink instead of dragging it toward white
+function refine(chs, iterations) {
   for (let it = 0; it < iterations; it++) {
-    const sums = centres.map(() => [0, 0, 0, 0]);
-    for (let i = 0; i < n; i++) {
-      const p = sampleLab(i);
-      let best = 0,
-        bestD = Infinity;
-      centres.forEach((c, k) => {
-        const d = dist2(p, c);
-        if (d < bestD) {
-          bestD = d;
-          best = k;
-        }
-      });
-      labels[i] = best;
-      const s = sums[best];
-      s[0] += p[0];
-      s[1] += p[1];
-      s[2] += p[2];
-      s[3]++;
+    const fits = fitHistogram(chs);
+    const acc = chs.map(() => [0, 0, 0, 0]);
+    for (let j = 0; j < sample.n; j++) {
+      const k = fits[j] & 255;
+      if (chs[k].paper || ((fits[j] >> 8) & 255) < 230) continue;
+      const wt = sample.weight[j];
+      const a = acc[k];
+      a[0] += sample.lin[j * 3] * wt;
+      a[1] += sample.lin[j * 3 + 1] * wt;
+      a[2] += sample.lin[j * 3 + 2] * wt;
+      a[3] += wt;
     }
     let moved = 0;
-    centres.forEach((c, k) => {
-      const s = sums[k];
-      if (!s[3]) return;
-      const nc = [s[0] / s[3], s[1] / s[3], s[2] / s[3]];
-      moved = Math.max(moved, dist2(nc, c));
-      centres[k] = nc;
+    chs.forEach((ch, k) => {
+      const a = acc[k];
+      if (ch.paper || !a[3]) return;
+      const next = makeChannel([a[0] / a[3], a[1] / a[3], a[2] / a[3]], { ink: ch.ink });
+      moved = Math.max(moved, dist2(next.lab, ch.lab));
+      Object.assign(ch, { rgb: next.rgb, lin: next.lin, lab: next.lab, paper: next.paper });
     });
-    if (moved < 0.01) break;
+    if (moved < 0.25) break;
   }
-  return labels;
 }
 
-// mean RGB and coverage of each group in the sample
-function describeGroups(centres, labels) {
-  const n = sample.w * sample.h;
-  const acc = centres.map(() => [0, 0, 0, 0]);
-  for (let i = 0; i < n; i++) {
-    const a = acc[labels[i]];
-    a[0] += sample.rgb[i * 4];
-    a[1] += sample.rgb[i * 4 + 1];
-    a[2] += sample.rgb[i * 4 + 2];
-    a[3]++;
-  }
-  return acc.map((a) => ({
-    rgb: a[3] ? [a[0] / a[3], a[1] / a[3], a[2] / a[3]].map(Math.round) : [255, 255, 255],
-    coverage: a[3] / n,
-  }));
-}
-
-function labelsFor(centres) {
-  const n = sample.w * sample.h;
-  const labels = new Int32Array(n);
-  for (let i = 0; i < n; i++) {
-    const p = sampleLab(i);
-    let best = 0,
-      bestD = Infinity;
-    centres.forEach((c, k) => {
-      const d = dist2(p, c);
-      if (d < bestD) {
-        bestD = d;
-        best = k;
-      }
-    });
-    labels[i] = best;
-  }
-  return labels;
-}
-
-function updateDescriptions() {
-  const centres = channels.map((c) => c.lab);
-  const desc = describeGroups(centres, labelsFor(centres));
-  channels.forEach((c, i) => {
-    c.rgb = desc[i].rgb;
-    c.coverage = desc[i].coverage;
-  });
-  lutCache = null;
-}
-
-// per group: pixels whose whole 3×3 neighbourhood is the same group
-function interiorCounts(labels, w, h, k) {
-  const out = new Array(k).fill(0);
+// per channel: sample pixels whose whole 3×3 block belongs to it
+function interiorCounts(chs) {
+  const fits = fitHistogram(chs);
+  const idx = new Map();
+  for (let j = 0; j < sample.n; j++) idx.set(sample.keys[j], fits[j] & 255);
+  const { w, h, keyOf } = sample;
+  const labels = new Uint8Array(w * h);
+  for (let p = 0; p < w * h; p++) labels[p] = idx.get(keyOf[p]);
+  const out = new Array(chs.length).fill(0);
   for (let y = 1; y < h - 1; y++)
     for (let x = 1; x < w - 1; x++) {
       const l = labels[y * w + x];
@@ -268,33 +285,46 @@ function interiorCounts(labels, w, h, k) {
   return out;
 }
 
-// full automatic analysis with k groups (inks reset to their defaults)
+function sampleCoverage(chs) {
+  const fits = fitHistogram(chs);
+  const cov = new Array(chs.length).fill(0);
+  for (let j = 0; j < sample.n; j++) {
+    const k = fits[j] & 255;
+    const t = ((fits[j] >> 8) & 255) / 255;
+    cov[k] += sample.weight[j] * (chs[k].paper ? 1 : t);
+  }
+  return cov.map((c) => c / sample.total);
+}
+
+// full automatic analysis with up to k channels
 function analyze(k) {
   k = Math.max(1, Math.min(MAX_CHANNELS, k | 0));
-  const centres = [dominantSampleLab()];
-  while (centres.length < k) centres.push(sampleLab(farthestSample(centres)));
-  let labels = refine(centres, 20);
-  // drop groups that are only edge blends: they never fill a solid 3×3 block
-  const interior = interiorCounts(labels, sample.w, sample.h, centres.length);
-  const minPixels = Math.max(1, sample.w * sample.h * 0.0002);
-  const survivors = centres.filter((_, i) => interior[i] >= minPixels);
-  if (survivors.length && survivors.length < centres.length) {
-    centres.length = 0;
-    centres.push(...survivors);
-    labels = refine(centres, 20);
+  const chs = [makeChannel([1, 1, 1])]; // paper
+  while (chs.length < k) {
+    const c = worstExplained(chs);
+    if (!c) break;
+    const next = makeChannel(c);
+    if (next.paper) break; // nothing left but paper-white
+    chs.push(next);
+    refine(chs, 6);
   }
-  const desc = describeGroups(centres, labels);
-  channels = centres
-    .map((lab, i) => ({
-      lab,
-      rgb: desc[i].rgb,
-      coverage: desc[i].coverage,
-      ink: defaultInkFor(lab),
-      opacity: 1,
-      visible: true,
-    }))
-    .filter((c) => c.coverage > 0)
-    .sort((a, b) => b.coverage - a.coverage);
+  refine(chs, 20);
+
+  // drop groups that are only soft edges between two others, or empty
+  const interior = interiorCounts(chs);
+  const minPixels = Math.max(1, sample.total * 0.0002);
+  let kept = chs.filter((ch, i) => (ch.paper ? i === chs.findIndex((c) => c.paper) : interior[i] >= minPixels));
+  // and solids that ended up on top of each other
+  kept = kept.filter((ch, i) => !kept.some((o, j) => j < i && dist2(o.lab, ch.lab) < 25));
+  if (kept.length < chs.length) refine(kept, 10);
+
+  const cov = sampleCoverage(kept);
+  kept.forEach((ch, i) => {
+    ch.coverage = cov[i];
+    ch.ink = defaultInkFor(ch);
+  });
+  // paper first, then by ink coverage
+  channels = kept.sort((a, b) => (b.paper - a.paper) || b.coverage - a.coverage);
   lutCache = null;
 }
 
@@ -302,30 +332,30 @@ function analyze(k) {
 
 function addAutoChannel() {
   if (!sample || channels.length >= MAX_CHANNELS) return;
-  const centres = channels.map((c) => c.lab);
-  centres.push(sampleLab(farthestSample(centres)));
-  refine(centres, 20);
-  centres.forEach((lab, i) => {
-    if (channels[i]) channels[i].lab = lab;
+  const c = worstExplained(channels);
+  if (!c) return;
+  const inks = channels.map((ch) => ch.ink);
+  channels.push(makeChannel(c));
+  refine(channels, 10);
+  channels.forEach((ch, i) => {
+    if (i < inks.length) ch.ink = inks[i];
+    else ch.ink = defaultInkFor(ch);
   });
-  const lab = centres[centres.length - 1];
-  channels.push({ lab, rgb: [0, 0, 0], coverage: 0, ink: defaultInkFor(lab), opacity: 1, visible: true });
-  updateDescriptions();
+  lutCache = null;
   afterChannelsChanged();
 }
 
 function addChannelFromColor(rgb) {
   if (channels.length >= MAX_CHANNELS) return;
-  const lab = rgbToLab(...rgb);
-  channels.push({ lab, rgb, coverage: 0, ink: defaultInkFor(lab), opacity: 1, visible: true });
-  updateDescriptions();
+  channels.push(makeChannel([LIN[rgb[0]], LIN[rgb[1]], LIN[rgb[2]]]));
+  lutCache = null;
   afterChannelsChanged();
 }
 
 function removeChannel(i) {
   if (channels.length <= 1) return;
   channels.splice(i, 1);
-  updateDescriptions();
+  lutCache = null;
   afterChannelsChanged();
 }
 
@@ -358,7 +388,7 @@ function renderChannelList() {
         <span class="swatch" style="background:${rgbCss(ch.rgb)}"></span>
       </label>
       <div class="channel-meta">
-        <p class="channel-name">채널 ${i + 1}</p>
+        <p class="channel-name">${ch.paper ? "종이" : "채널 " + i}</p>
         <p class="channel-cov">${(ch.coverage * 100).toFixed(1)}%</p>
       </div>
       <select class="ink-select">${inkOptionsHtml(ch.ink)}</select>
@@ -390,47 +420,26 @@ function paintInkLabel(row, ch) {
   const current = row.querySelector(".nice-select .current");
   if (!current) return;
   const rgb = inkRgb(ch);
-  const light = !rgb || rgbToLab(...rgb)[0] < 15;
-  current.style.color = light ? "white" : rgbCss(rgb);
+  const dark = !rgb || rgbToLab(...rgb)[0] < 15;
+  current.style.color = dark ? "white" : rgbCss(rgb);
 }
 
-/* ---------- per-pixel labelling ---------- */
+/* ---------- separation of a full raster ---------- */
 
-// label for an RGB pixel, memoised on 6 bits per channel
-function labeler() {
-  if (!lutCache) lutCache = new Int16Array(1 << 18).fill(-1);
+function fitter() {
+  if (!lutCache) lutCache = new Int32Array(1 << 18).fill(-1);
   const lut = lutCache;
-  const centres = channels.map((c) => c.lab);
+  const chs = channels;
   return (r, g, b) => {
     const key = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
-    let l = lut[key];
-    if (l < 0) {
-      const p = rgbToLab((r & 252) + 2, (g & 252) + 2, (b & 252) + 2);
-      let bestD = Infinity;
-      l = 0;
-      for (let k = 0; k < centres.length; k++) {
-        const d = dist2(p, centres[k]);
-        if (d < bestD) {
-          bestD = d;
-          l = k;
-        }
-      }
-      lut[key] = l;
-    }
-    return l;
+    let v = lut[key];
+    if (v < 0) v = lut[key] = fitPixel(LIN[(r & 252) + 2], LIN[(g & 252) + 2], LIN[(b & 252) + 2], chs);
+    return v;
   };
 }
 
-function labelImage(data, w, h) {
-  const label = labeler();
-  const out = new Uint8Array(w * h);
-  for (let i = 0, p = 0; p < out.length; i += 4, p++) out[p] = label(data[i], data[i + 1], data[i + 2]);
-  return out;
-}
-
-// majority (mode) filter: each pixel takes the most common group in its box,
-// so stray anti-aliasing / JPEG specks join the surrounding blob
-function cleanupLabels(labels, w, h, radius, k = channels.length) {
+// majority (mode) filter on labels: stray specks join the surrounding blob
+function cleanupLabels(labels, w, h, radius, k) {
   if (radius < 1) return labels;
   const bestCount = new Int32Array(w * h);
   const out = new Uint8Array(labels);
@@ -461,8 +470,8 @@ function cleanupLabels(labels, w, h, radius, k = channels.length) {
   return out;
 }
 
-// draws the source at w×h and returns cleaned labels
-function computeLabels(w, h, radius) {
+// draws the source at w×h → { labels, t } where t = ink density 0…255
+function separate(w, h, radius) {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
@@ -471,24 +480,74 @@ function computeLabels(w, h, radius) {
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(srcImg, 0, 0, w, h);
   const data = ctx.getImageData(0, 0, w, h).data;
-  return cleanupLabels(labelImage(data, w, h), w, h, radius);
+  const fit = fitter();
+  const n = w * h;
+  let labels = new Uint8Array(n);
+  const t = new Uint8Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const v = fit(data[i], data[i + 1], data[i + 2]);
+    labels[p] = v & 255;
+    t[p] = (v >> 8) & 255;
+  }
+  const cleaned = cleanupLabels(labels, w, h, radius, channels.length);
+  if (cleaned !== labels) {
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      if (cleaned[p] !== labels[p])
+        t[p] = Math.round(255 * densityFor(LIN[data[i]], LIN[data[i + 1]], LIN[data[i + 2]], channels[cleaned[p]]));
+    }
+    labels = cleaned;
+  }
+  if (toneMode === "solid") for (let p = 0; p < n; p++) t[p] = t[p] >= 128 ? 255 : 0;
+  return { labels, t, w, h };
 }
 
-// one channel as an RGBA canvas: ink where the group is, transparent elsewhere
-function layerCanvas(labels, w, h, idx, rgb, alpha) {
+// ink amount (0…1) of channel i at pixel p
+function inkAmount(sep, p, i) {
+  return sep.labels[p] === i ? (sep.t[p] / 255) * channels[i].opacity : 0;
+}
+
+// composite of all visible inks on white paper (multiply in linear light)
+function compositeCanvas(sep) {
+  const { w, h } = sep;
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
   const ctx = c.getContext("2d");
   const img = ctx.createImageData(w, h);
   const d = img.data;
-  const a = Math.round(255 * alpha);
-  for (let p = 0, i = 0; p < labels.length; p++, i += 4) {
-    if (labels[p] === idx) {
+  const inks = channels.map((ch) => {
+    const rgb = ch.visible ? inkRgb(ch) : null;
+    return rgb ? [1 - LIN[rgb[0]], 1 - LIN[rgb[1]], 1 - LIN[rgb[2]]] : null;
+  });
+  for (let p = 0, i = 0; p < w * h; p++, i += 4) {
+    const k = sep.labels[p];
+    const ink = inks[k];
+    const a = ink ? (sep.t[p] / 255) * channels[k].opacity : 0;
+    d[i] = linToByte(1 - a * (ink ? ink[0] : 0));
+    d[i + 1] = linToByte(1 - a * (ink ? ink[1] : 0));
+    d[i + 2] = linToByte(1 - a * (ink ? ink[2] : 0));
+    d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+// one channel as ink with alpha = density (3D view)
+function layerCanvas(sep, idx, rgb) {
+  const { w, h } = sep;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let p = 0, i = 0; p < w * h; p++, i += 4) {
+    const a = inkAmount(sep, p, idx);
+    if (a > 0) {
       d[i] = rgb[0];
       d[i + 1] = rgb[1];
       d[i + 2] = rgb[2];
-      d[i + 3] = a;
+      d[i + 3] = Math.round(255 * a);
     }
   }
   ctx.putImageData(img, 0, 0);
@@ -505,18 +564,21 @@ function previewSize() {
   const cssW = Math.max(1, Math.round(srcImg.naturalWidth * s));
   const cssH = Math.max(1, Math.round(srcImg.naturalHeight * s));
   const dpr = window.devicePixelRatio || 1;
-  return { cssW, cssH, w: Math.round(cssW * dpr), h: Math.round(cssH * dpr), dpr };
+  return { cssW, cssH, w: Math.round(cssW * dpr), h: Math.round(cssH * dpr) };
 }
 
 function renderPreview() {
   if (!imageReady || !channels.length) return;
   const { cssW, cssH, w, h } = previewSize();
-  const labels = computeLabels(w, h, Math.round((cleanupRadius * w) / srcImg.naturalWidth));
+  const sep = separate(w, h, Math.round((cleanupRadius * w) / srcImg.naturalWidth));
 
-  // recount coverage from the real (cleaned) labels
-  const counts = new Array(channels.length).fill(0);
-  for (let p = 0; p < labels.length; p++) counts[labels[p]]++;
-  channels.forEach((ch, i) => (ch.coverage = counts[i] / labels.length));
+  // coverage = average ink density (paper: share of untouched pixels)
+  const cov = new Array(channels.length).fill(0);
+  for (let p = 0; p < sep.labels.length; p++) {
+    const k = sep.labels[p];
+    cov[k] += channels[k].paper ? 1 : sep.t[p] / 255;
+  }
+  channels.forEach((ch, i) => (ch.coverage = cov[i] / sep.labels.length));
   channelList.querySelectorAll(".channel-cov").forEach((el, i) => {
     el.textContent = (channels[i].coverage * 100).toFixed(1) + "%";
   });
@@ -527,23 +589,31 @@ function renderPreview() {
   layer0.style.width = cssW + 20 + "px";
   layer0.style.height = cssH + 20 + "px";
 
-  // nested stack so the 3D view separates the plates
-  let parent = layer0;
-  channels.forEach((ch, i) => {
-    const rgb = inkRgb(ch);
-    if (!rgb) return;
-    const div = document.createElement("div");
-    div.className = "image stack blending";
-    div.dataset.channel = i;
+  const place = (canvas, cls) => {
     const img = document.createElement("img");
-    img.src = layerCanvas(labels, w, h, i, rgb, ch.opacity).toDataURL();
+    img.src = canvas.toDataURL();
     img.style.width = cssW + "px";
     img.style.height = cssH + "px";
-    if (!ch.visible) div.classList.add("off");
+    const div = document.createElement("div");
+    div.className = cls;
     div.appendChild(img);
-    parent.appendChild(div);
-    parent = div;
-  });
+    layer0.appendChild(div);
+    return div;
+  };
+
+  if (!perspectiveEnabled) {
+    // one flat image, composited in JS exactly like the download
+    place(compositeCanvas(sep), "image flat");
+  } else {
+    // separate plates lifted apart for the 3D view
+    let z = 0;
+    channels.forEach((ch, i) => {
+      const rgb = inkRgb(ch);
+      if (!rgb || !ch.visible) return;
+      const div = place(layerCanvas(sep, i, rgb), "image stack blending");
+      div.style.transform = `translateZ(${(z += 40)}px)`;
+    });
+  }
 
   dlButton.disabled = false;
   dlButton2.disabled = false;
@@ -554,73 +624,129 @@ function process() {
   renderPreview();
 }
 
-/* ---------- downloads (original size) ---------- */
+/* ---------- PDF export (original size) ---------- */
 
-function saveCanvasAs(canvas, name) {
+// page size in PostScript points; PDFs keep their page size, images are 300 dpi
+let pageSizePt = null;
+function exportPageSize(w, h) {
+  return pageSizePt || [(w * 72) / 300, (h * 72) / 300];
+}
+
+async function deflate(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+// minimal single-page PDF holding one Flate-compressed image that fills the page
+async function imagePdf(pixels, w, h, colorSpace, pageW, pageH) {
+  const enc = new TextEncoder();
+  const data = await deflate(pixels);
+  const content = enc.encode(`q ${pageW.toFixed(3)} 0 0 ${pageH.toFixed(3)} 0 0 cm /Im0 Do Q`);
+  const parts = [];
+  const offsets = [];
+  let length = 0;
+  const push = (x) => {
+    const b = typeof x === "string" ? enc.encode(x) : x;
+    parts.push(b);
+    length += b.length;
+  };
+  const obj = (n, head, stream) => {
+    offsets[n] = length;
+    push(`${n} 0 obj\n${head}\n`);
+    if (stream) {
+      push("stream\n");
+      push(stream);
+      push("\nendstream\n");
+    }
+    push("endobj\n");
+  };
+  push("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW.toFixed(3)} ${pageH.toFixed(3)}] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>`);
+  obj(4, `<< /Length ${content.length} >>`, content);
+  obj(5, `<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /${colorSpace} /BitsPerComponent 8 /Filter /FlateDecode /Length ${data.length} >>`, data);
+  const xref = length;
+  let table = `xref\n0 6\n0000000000 65535 f \n`;
+  for (let n = 1; n <= 5; n++) table += String(offsets[n]).padStart(10, "0") + " 00000 n \n";
+  push(table + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, { type: "application/pdf" });
+}
+
+function saveBlob(blob, filename) {
   return new Promise((resolve) => {
-    canvas.toBlob(
-      (blob) => {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = name + ".jpg";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => {
-          URL.revokeObjectURL(a.href);
-          resolve();
-        }, 250);
-      },
-      "image/jpeg",
-      0.95
-    );
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => {
+      URL.revokeObjectURL(a.href);
+      resolve();
+    }, 400);
   });
 }
 
-function fullSizeLabels() {
-  const w = srcImg.naturalWidth,
-    h = srcImg.naturalHeight;
-  return { w, h, labels: computeLabels(w, h, cleanupRadius) };
+function safeName(s) {
+  return s.replace(/[\\/:*?"<>|]+/g, "-").trim();
 }
 
-// one greyscale plate per channel: black = ink, white = paper
-async function downloadFiles() {
-  const { w, h, labels } = fullSizeLabels();
-  for (let i = 0; i < channels.length; i++) {
-    const ch = channels[i];
-    if (ch.ink === INK_NONE) continue;
-    const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
-    const ctx = c.getContext("2d");
-    const img = ctx.createImageData(w, h);
-    const v = Math.round(255 - 255 * ch.opacity);
-    for (let p = 0, j = 0; p < labels.length; p++, j += 4) {
-      const g = labels[p] === i ? v : 255;
-      img.data[j] = img.data[j + 1] = img.data[j + 2] = g;
-      img.data[j + 3] = 255;
+function inkDisplayName(ch) {
+  if (ch.ink === INK_ORIGINAL) return "#" + ch.rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+  return INKS[ch.ink].name;
+}
+
+function fullSizeSeparation() {
+  return separate(srcImg.naturalWidth, srcImg.naturalHeight, cleanupRadius);
+}
+
+// one plate per ink (channels sharing an ink print on the same drum),
+// greyscale: black = full ink, grey = partial density
+function buildPlates(sep) {
+  const groups = new Map();
+  channels.forEach((ch, i) => {
+    if (ch.ink === INK_NONE) return;
+    const name = inkDisplayName(ch);
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(i);
+  });
+  const n = sep.w * sep.h;
+  const plates = [];
+  for (const [name, idxs] of groups) {
+    const amount = new Float32Array(channels.length);
+    idxs.forEach((i) => (amount[i] = channels[i].opacity));
+    const gray = new Uint8Array(n);
+    for (let p = 0; p < n; p++) {
+      const k = sep.labels[p];
+      gray[p] = Math.round(255 * (1 - (amount[k] * sep.t[p]) / 255));
     }
-    ctx.putImageData(img, 0, 0);
-    const inkName = ch.ink === INK_ORIGINAL ? "original" : INKS[ch.ink].file;
-    await saveCanvasAs(c, `${imageName}_${String(i + 1).padStart(2, "0")}_${inkName}`);
+    plates.push({ name, gray });
+  }
+  return plates;
+}
+
+async function downloadFiles() {
+  const sep = fullSizeSeparation();
+  const [pw, ph] = exportPageSize(sep.w, sep.h);
+  for (const plate of buildPlates(sep)) {
+    const pdf = await imagePdf(plate.gray, sep.w, sep.h, "DeviceGray", pw, ph);
+    await saveBlob(pdf, safeName(`${imageName}_${plate.name}`) + ".pdf");
   }
 }
 
 async function downloadComposite() {
-  const { w, h, labels } = fullSizeLabels();
-  const out = document.createElement("canvas");
-  out.width = w;
-  out.height = h;
-  const ctx = out.getContext("2d");
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, w, h);
-  ctx.globalCompositeOperation = "multiply";
-  channels.forEach((ch, i) => {
-    const rgb = inkRgb(ch);
-    if (!rgb || !ch.visible) return;
-    ctx.drawImage(layerCanvas(labels, w, h, i, rgb, ch.opacity), 0, 0);
-  });
-  await saveCanvasAs(out, imageName + "_composite");
+  const sep = fullSizeSeparation();
+  const data = compositeCanvas(sep).getContext("2d").getImageData(0, 0, sep.w, sep.h).data;
+  const rgb = new Uint8Array(sep.w * sep.h * 3);
+  for (let p = 0, i = 0, j = 0; p < sep.w * sep.h; p++, i += 4, j += 3) {
+    rgb[j] = data[i];
+    rgb[j + 1] = data[i + 1];
+    rgb[j + 2] = data[i + 2];
+  }
+  const [pw, ph] = exportPageSize(sep.w, sep.h);
+  const pdf = await imagePdf(rgb, sep.w, sep.h, "DeviceRGB", pw, ph);
+  await saveBlob(pdf, safeName(`${imageName}_composite`) + ".pdf");
 }
 
 /* ---------- inputs ---------- */
@@ -666,6 +792,7 @@ async function renderPdfPage() {
   const cap = Math.sqrt(PDF_MAX_PIXELS / (base.width * base.height));
   if (scale > cap) scale = cap;
   const vp = page.getViewport({ scale });
+  pageSizePt = [base.width, base.height];
   pdfStatus.textContent = "렌더링 중…";
   const c = document.createElement("canvas");
   c.width = Math.round(vp.width);
@@ -700,6 +827,7 @@ fileButton.addEventListener("change", async function (e) {
     return;
   }
   pdfDoc = null;
+  pageSizePt = null;
   pdfBar.classList.add("hidden");
   imageName = base;
   srcImg.src = URL.createObjectURL(file);
@@ -760,6 +888,13 @@ cleanupSlider.addEventListener("input", () => {
 });
 cleanupSlider.addEventListener("change", renderPreview);
 
+document.querySelectorAll('input[name="toneMode"]').forEach((el) =>
+  el.addEventListener("change", () => {
+    toneMode = el.value;
+    renderPreview();
+  })
+);
+
 let resizeTimer;
 window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
@@ -772,6 +907,7 @@ function enablePerspective() {
   perspectiveEnabled = !perspectiveEnabled;
   document.getElementById("perspectiveButton").classList.toggle("pressed");
   document.getElementById("card").classList.toggle("perspective");
+  renderPreview();
 }
 
 let pers = 1000;

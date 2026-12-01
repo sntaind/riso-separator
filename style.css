@@ -774,3 +774,17 @@ input[type="range"]:focus::-ms-fill-upper {
   font-size: 12px;
   color: #888;
 }
+
+.image.flat {
+  position: absolute;
+  inset: 0;
+  transform: none;
+}
+
+.tone-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 4px;
+  font-size: 13px;
+}
