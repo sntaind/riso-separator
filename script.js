@@ -762,9 +762,8 @@ let pdfDoc = null;
 let pdfBaseName = "image";
 let pdfRenderToken = 0;
 
-if (window.pdfjsLib) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = "lib/pdf.worker.min.js";
-}
+// pdf.js 4 is loaded as a module in index.html (3.x drew large
+// Separation JPEGs only partway down the page)
 
 function isPdf(file) {
   return file.type === "application/pdf" || /\.pdf$/i.test(file.name);

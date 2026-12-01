@@ -5,7 +5,11 @@
     <title>Riso Color Separator</title>
 
     <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
-    <script type="text/javascript" src="lib/pdf.min.js"></script>
+    <script type="module">
+      import * as pdfjsLib from "./lib/pdf.min.mjs";
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "lib/pdf.worker.min.mjs";
+      window.pdfjsLib = pdfjsLib;
+    </script>
     <script type="text/javascript" src="script.js" defer></script>
     <link href="lib/nice-select2.css" rel="stylesheet" />
     <script src="lib/nice-select2.js"></script>
