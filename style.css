@@ -746,3 +746,31 @@ input[type="range"]:focus::-ms-fill-upper {
 .button.add {
   margin-bottom: 16px;
 }
+
+.pdf-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin-top: 10px;
+}
+
+.pdf-bar.hidden {
+  display: none;
+}
+
+.pdf-bar h4 {
+  margin: 0;
+}
+
+.pdf-bar select {
+  font: inherit;
+  padding: 2px 4px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+}
+
+.pdf-status {
+  font-size: 12px;
+  color: #888;
+}

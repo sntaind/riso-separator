@@ -22,7 +22,7 @@ const INKS = [
 const INK_ORIGINAL = -1; // print with the detected colour itself
 const INK_NONE = -2; // paper: no plate
 
-const SAMPLE_MAX = 160; // analysis image is at most 160px on its long side
+const SAMPLE_MAX = 320; // analysis image is at most 320px on its long side
 const MAX_CHANNELS = 16;
 
 let srcImg = document.getElementById("digimg");
@@ -34,7 +34,8 @@ let sample = null; // { w, h, rgb: Uint8ClampedArray, lab: Float32Array }
 
 // channels: { lab:[L,a,b], rgb:[r,g,b], ink, opacity, visible, coverage }
 let channels = [];
-let cleanupRadius = 1; // speckle cleanup radius in preview pixels
+let cleanupRadius = 1; // speckle cleanup radius in original-image pixels
+let requestedCount = 4; // channel count the user asked for
 let perspectiveEnabled = false;
 let lutCache = null; // Map from 18-bit rgb key → label, rebuilt when centres change
 
@@ -249,12 +250,39 @@ function updateDescriptions() {
   lutCache = null;
 }
 
+// per group: pixels whose whole 3×3 neighbourhood is the same group
+function interiorCounts(labels, w, h, k) {
+  const out = new Array(k).fill(0);
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const l = labels[y * w + x];
+      let solid = true;
+      for (let dy = -1; dy <= 1 && solid; dy++)
+        for (let dx = -1; dx <= 1; dx++)
+          if (labels[(y + dy) * w + x + dx] !== l) {
+            solid = false;
+            break;
+          }
+      if (solid) out[l]++;
+    }
+  return out;
+}
+
 // full automatic analysis with k groups (inks reset to their defaults)
 function analyze(k) {
   k = Math.max(1, Math.min(MAX_CHANNELS, k | 0));
   const centres = [dominantSampleLab()];
   while (centres.length < k) centres.push(sampleLab(farthestSample(centres)));
-  const labels = refine(centres, 20);
+  let labels = refine(centres, 20);
+  // drop groups that are only edge blends: they never fill a solid 3×3 block
+  const interior = interiorCounts(labels, sample.w, sample.h, centres.length);
+  const minPixels = Math.max(1, sample.w * sample.h * 0.0002);
+  const survivors = centres.filter((_, i) => interior[i] >= minPixels);
+  if (survivors.length && survivors.length < centres.length) {
+    centres.length = 0;
+    centres.push(...survivors);
+    labels = refine(centres, 20);
+  }
   const desc = describeGroups(centres, labels);
   channels = centres
     .map((lab, i) => ({
@@ -301,8 +329,9 @@ function removeChannel(i) {
   afterChannelsChanged();
 }
 
-function afterChannelsChanged() {
-  countInput.value = channels.length;
+function afterChannelsChanged(userEdit = true) {
+  if (userEdit) requestedCount = channels.length;
+  countInput.value = requestedCount;
   renderChannelList();
   renderPreview();
 }
@@ -401,9 +430,8 @@ function labelImage(data, w, h) {
 
 // majority (mode) filter: each pixel takes the most common group in its box,
 // so stray anti-aliasing / JPEG specks join the surrounding blob
-function cleanupLabels(labels, w, h, radius) {
+function cleanupLabels(labels, w, h, radius, k = channels.length) {
   if (radius < 1) return labels;
-  const k = channels.length;
   const bestCount = new Int32Array(w * h);
   const out = new Uint8Array(labels);
   const sat = new Int32Array((w + 1) * (h + 1));
@@ -482,8 +510,8 @@ function previewSize() {
 
 function renderPreview() {
   if (!imageReady || !channels.length) return;
-  const { cssW, cssH, w, h, dpr } = previewSize();
-  const labels = computeLabels(w, h, Math.round(cleanupRadius * dpr));
+  const { cssW, cssH, w, h } = previewSize();
+  const labels = computeLabels(w, h, Math.round((cleanupRadius * w) / srcImg.naturalWidth));
 
   // recount coverage from the real (cleaned) labels
   const counts = new Array(channels.length).fill(0);
@@ -552,9 +580,7 @@ function saveCanvasAs(canvas, name) {
 function fullSizeLabels() {
   const w = srcImg.naturalWidth,
     h = srcImg.naturalHeight;
-  const prev = previewSize();
-  const radius = Math.round((cleanupRadius * prev.dpr * w) / prev.w);
-  return { w, h, labels: computeLabels(w, h, radius) };
+  return { w, h, labels: computeLabels(w, h, cleanupRadius) };
 }
 
 // one greyscale plate per channel: black = ink, white = paper
@@ -599,11 +625,83 @@ async function downloadComposite() {
 
 /* ---------- inputs ---------- */
 
-fileButton.addEventListener("change", function (e) {
+/* ---------- PDF input ---------- */
+
+const PDF_MAX_PIXELS = 20e6; // keep page rasters at or under ~20 MP
+const pdfBar = document.getElementById("pdfBar");
+const pdfPageSel = document.getElementById("pdfPage");
+const pdfDpiSel = document.getElementById("pdfDpi");
+const pdfStatus = document.getElementById("pdfStatus");
+let pdfDoc = null;
+let pdfBaseName = "image";
+let pdfRenderToken = 0;
+
+if (window.pdfjsLib) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "lib/pdf.worker.min.js";
+}
+
+function isPdf(file) {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+}
+
+async function openPdf(data, baseName) {
+  pdfDoc = await pdfjsLib.getDocument({ data }).promise;
+  pdfBaseName = baseName;
+  pdfPageSel.innerHTML = "";
+  for (let i = 1; i <= pdfDoc.numPages; i++) {
+    pdfPageSel.insertAdjacentHTML("beforeend", `<option value="${i}">${i} / ${pdfDoc.numPages}</option>`);
+  }
+  pdfBar.classList.remove("hidden");
+  await renderPdfPage();
+}
+
+// rasterise the chosen page on white paper and feed it in like an image
+async function renderPdfPage() {
+  if (!pdfDoc) return;
+  const token = ++pdfRenderToken;
+  const pageNo = parseInt(pdfPageSel.value, 10) || 1;
+  const page = await pdfDoc.getPage(pageNo);
+  const base = page.getViewport({ scale: 1 }); // 72 dpi
+  let scale = parseInt(pdfDpiSel.value, 10) / 72;
+  const cap = Math.sqrt(PDF_MAX_PIXELS / (base.width * base.height));
+  if (scale > cap) scale = cap;
+  const vp = page.getViewport({ scale });
+  pdfStatus.textContent = "렌더링 중…";
+  const c = document.createElement("canvas");
+  c.width = Math.round(vp.width);
+  c.height = Math.round(vp.height);
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp, background: "#ffffff" }).promise;
+  if (token !== pdfRenderToken) return; // a newer render superseded this one
+  const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+  imageName = pdfDoc.numPages > 1 ? `${pdfBaseName}_p${pageNo}` : pdfBaseName;
+  const effDpi = Math.round(scale * 72);
+  pdfStatus.textContent = `${c.width}×${c.height}px · ${effDpi} dpi`;
+  srcImg.src = URL.createObjectURL(blob);
+}
+
+pdfPageSel.addEventListener("change", renderPdfPage);
+pdfDpiSel.addEventListener("change", renderPdfPage);
+
+fileButton.addEventListener("change", async function (e) {
   const file = e.target.files[0];
   if (!file) return;
-  const base = file.name.split(".").slice(0, -1).join(".");
-  if (base) imageName = base;
+  const base = file.name.split(".").slice(0, -1).join(".") || "image";
+  if (isPdf(file)) {
+    try {
+      await openPdf(new Uint8Array(await file.arrayBuffer()), base);
+    } catch (err) {
+      console.error(err);
+      pdfStatus.textContent = "PDF를 열지 못했습니다: " + err.message;
+      pdfBar.classList.remove("hidden");
+    }
+    return;
+  }
+  pdfDoc = null;
+  pdfBar.classList.add("hidden");
+  imageName = base;
   srcImg.src = URL.createObjectURL(file);
 });
 
@@ -614,8 +712,8 @@ function imgLoaded() {
   imageReady = true;
   processButton.disabled = false;
   document.getElementById("analyzeBtn").disabled = false;
-  analyze(parseInt(countInput.value, 10) || 4);
-  afterChannelsChanged();
+  analyze(requestedCount);
+  afterChannelsChanged(false);
 }
 
 // click the source thumbnail to add a channel with that colour
@@ -639,10 +737,18 @@ srcImg.addEventListener("click", (e) => {
   addChannelFromColor(acc.map((v) => Math.round(v / n)));
 });
 
+function readRequestedCount() {
+  requestedCount = Math.max(1, Math.min(MAX_CHANNELS, parseInt(countInput.value, 10) || 4));
+  countInput.value = requestedCount;
+}
+
+countInput.addEventListener("change", readRequestedCount);
+
 document.getElementById("analyzeBtn").addEventListener("click", () => {
   if (!imageReady) return;
-  analyze(parseInt(countInput.value, 10) || 4);
-  afterChannelsChanged();
+  readRequestedCount();
+  analyze(requestedCount);
+  afterChannelsChanged(false);
 });
 
 document.getElementById("addChannelBtn").addEventListener("click", addAutoChannel);

@@ -5,6 +5,7 @@
     <title>Riso Color Separator</title>
 
     <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
+    <script type="text/javascript" src="lib/pdf.min.js"></script>
     <script type="text/javascript" src="script.js" defer></script>
     <link href="lib/nice-select2.css" rel="stylesheet" />
     <script src="lib/nice-select2.js"></script>
@@ -26,15 +27,26 @@
         <div class="cardleft" id="cardl">
           <img alt="" class="digimg" id="digimg" onload="imgLoaded()" />
           <label for="fileButton" class="custom-file-upload" id="labelForFile">
-            <h3>+ Choose a file</h3>
+            <h3>+ 이미지 / PDF 열기</h3>
           </label>
           <input
             type="file"
             name="file-upload"
             value=""
             id="fileButton"
-            accept="image/*"
+            accept="image/*,application/pdf,.pdf"
           />
+        </div>
+        <div id="pdfBar" class="pdf-bar hidden">
+          <h4>PDF 쪽</h4>
+          <select id="pdfPage"></select>
+          <h4>해상도</h4>
+          <select id="pdfDpi">
+            <option value="150">150 dpi</option>
+            <option value="300" selected>300 dpi</option>
+            <option value="600">600 dpi</option>
+          </select>
+          <span id="pdfStatus" class="pdf-status"></span>
         </div>
 
         <h3>색 묶음 채널</h3>
@@ -54,8 +66,8 @@
           <h3>+ 채널 추가</h3>
         </button>
 
-        <h4>잡티 정리: <span id="cleanupValue">1</span>px</h4>
-        <input type="range" min="0" max="6" value="1" id="cleanup" />
+        <h4>잡티 정리: <span id="cleanupValue">1</span>px (원본 기준)</h4>
+        <input type="range" min="0" max="10" value="1" id="cleanup" />
 
         <h3>Process image</h3>
 
