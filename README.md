@@ -1,5 +1,30 @@
-A tool for RGB color separation + effects.
+# 리소 분판기 (Riso Color Separator)
 
-www.risoseparator.tools
+완성된 포스터·일러스트 **PDF 또는 이미지**를 실제 리소그래프(Risograph) 인쇄에 바로 넘길 수 있는 **잉크별 흑백 분판 PDF 마스터**로 분리해 주는 웹 도구입니다.
 
-It lets you upload an image, separate the RGB channels, apply a Riso Ink color for each channel, and preview the printing results. For fun expressions, try the Crazy Curves™ treatment.
+## 주요 기능
+
+- **PDF 및 고해상도 이미지 지원**: 원본 판형(pt)을 보존하며 150 / 300 / 600 dpi로 렌더링합니다. Safari·Chrome·Firefox 모든 브라우저에서 `/Luminosity` 소프트 마스크 및 CMYK/별색 레이어를 동일하게 합성합니다.
+- **광학 농도 기반 잉크 겹침 분해**: 투명 잉크가 종이 위에 곱하기(multiply)로 겹쳐 찍히는 광학 밀도 모델(`D = -ln(반사율)`)을 풀어, 겹친 영역을 관련 판 모두에 자연스럽게 분배합니다.
+- **핀트 보호 (글자·단색 번짐 방지)**: 단일 잉크만으로 충분히 재현되는 글자·외곽선·단색 면이 여러 판으로 갈라지지 않도록 한 판에 몰아 주며, 픽셀당 최대 잉크 수(무제한 / 최대 2색 / 1색 단독)도 제한할 수 있습니다.
+- **리소 24색 차트 팔레트 (`popurri.kr` 기준)**: 24종의 리소 잉크를 한 화면에서 비교해 고르고, 어두운 원색 잉크 선택 시 원본 밝기에 맞춘 자동 농도(`톤 맞춤`)와 사용자 지정 별색을 지원합니다.
+- **실시간 검수 뷰어**:
+  - **합본**: 리소 잉크 곱하기 인쇄 시뮬레이션 (`Space` 키를 누르고 있으면 원본 표시)
+  - **원본 비교**: 드래그 슬라이더로 원본과 리소 합본을 좌우 비교
+  - **전체 판 / 단일 판**: 실제 출력될 흑백 인쇄 마스터(검정 = 100% 잉크) 또는 잉크색 미리보기를 판별로 검수 (`1`~`9` 단축키 지원)
+  - **3D 층**: 각 잉크 판의 적층 구조를 입체적으로 확인
+- **인쇄용 PDF 내보내기**: 같은 잉크로 지정한 채널을 하나의 드럼 판으로 자동 병합하여 `<파일이름>_<잉크이름>.pdf`로 저장하며, 여러 쪽 PDF의 일괄 분판 저장도 지원합니다.
+
+## 로컬 실행
+
+별도의 빌드 과정 없이 정적 서버로 바로 실행할 수 있습니다.
+
+```bash
+python3 -m http.server 8790
+```
+
+브라우저에서 `http://localhost:8790`을 열어 사용합니다.
+
+## 크레딧
+
+원작 [axelberggraf/riso-separator](https://github.com/axelberggraf/riso-separator)를 포크하여 리소 인쇄 실무용 분판 도구로 개작했습니다.
